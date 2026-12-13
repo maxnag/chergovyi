@@ -3,10 +3,8 @@ import { access } from 'node:fs/promises';
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 
-import { REPOSITORY_ROOT } from '../../../common/constants/paths.constants.js';
-import { runCommand } from '../../../common/helpers/run-command.helper.js';
 import type { IEnv } from '../../../config/env.schema.js';
-import { ClaudeRunner } from '../../agent/services/claude.runner.js';
+import { AgentRunnersService } from '../../agent/services/agent-runners.service.js';
 import { HealthChecker } from '../../health/services/health.checker.js';
 import { LokiClient } from '../../loki/services/loki.client.js';
 import type { ITarget } from '../../targets/schemas/target.schema.js';
@@ -33,7 +31,7 @@ export class PreflightService {
    * @param {LokiClient} lokiClient
    * @param {HealthChecker} healthChecker
    * @param {YouTrackClient} youTrackClient
-   * @param {ClaudeRunner} claudeRunner
+   * @param {AgentRunnersService} agentRunnersService
    * @param {ConfigService<IEnv, true>} configService
    */
   constructor(
@@ -42,7 +40,7 @@ export class PreflightService {
     private readonly lokiClient: LokiClient,
     private readonly healthChecker: HealthChecker,
     private readonly youTrackClient: YouTrackClient,
-    private readonly claudeRunner: ClaudeRunner,
+    private readonly agentRunnersService: AgentRunnersService,
     private readonly configService: ConfigService<IEnv, true>
   ) {}
 
@@ -54,7 +52,7 @@ export class PreflightService {
    * @returns {Promise<readonly ITarget[]>} The targets to watch
    */
   async validateAll(): Promise<readonly ITarget[]> {
-    const problems = [...this.validateEnvironment(), ...(await this.validateClaude())];
+    const problems = [...this.validateEnvironment(), ...(await this.agentRunnersService.validateAll())];
     let targets: readonly ITarget[] = [];
 
     try {
@@ -85,40 +83,8 @@ export class PreflightService {
     const missing = (['YOUTRACK_URL', 'YOUTRACK_TOKEN', 'TELEGRAM_BOT_TOKEN', 'TELEGRAM_CHAT_ID'] as const).filter(
       name => !this.configService.get(name, { infer: true })
     );
-    const problems = missing.map(name => `${name} is not set`);
 
-    const signInMethods = this.claudeRunner.findSignInMethods();
-
-    if (signInMethods.length === 0) {
-      problems.push('CLAUDE_CODE_OAUTH_TOKEN (from `claude setup-token`) or ANTHROPIC_API_KEY is not set');
-    } else {
-      this.logger.log({ message: 'Agent sign-in chosen', sign_in: signInMethods[0] });
-    }
-
-    if (signInMethods.length > 1) {
-      this.logger.warn({ message: 'Both ways to sign in are set: the agent uses the subscription, ANTHROPIC_API_KEY is not used' });
-    }
-
-    return problems;
-  }
-
-  /**
-   * Claude Code is installed
-   *
-   * @returns {Promise<string[]>}
-   */
-  private async validateClaude(): Promise<string[]> {
-    try {
-      const result = await runCommand({
-        argv: ['claude', '--version'],
-        cwd: REPOSITORY_ROOT,
-        timeoutMs: this.configService.get('COMMAND_TIMEOUT_MS', { infer: true })
-      });
-
-      return result.code === 0 ? [] : [`\`claude --version\` ended with code ${result.code}`];
-    } catch {
-      return ['`claude` is not installed or not on PATH'];
-    }
+    return missing.map(name => `${name} is not set`);
   }
 
   /**

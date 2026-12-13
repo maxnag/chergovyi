@@ -1,6 +1,7 @@
 import { z } from 'zod';
 
 import { withoutTrailingSlash } from '../common/helpers/url.helper.js';
+import { AgentRunnerNameEnum } from '../modules/agent/enums/agent-runner-name.enum.js';
 import { LogLevelEnum } from '../modules/logging/enums/log-level.enum.js';
 
 /**
@@ -79,6 +80,9 @@ export const envSchema = z
     AGENT_MAX_TURNS: positiveInt(30),
 
     AGENT_MAX_BUDGET_USD: z.preprocess(emptyToUndefined, z.coerce.number().positive().default(0.5)),
+
+    /** Runner of sorting */
+    TRIAGE_RUNNER: z.preprocess(emptyToUndefined, z.enum(AgentRunnerNameEnum).default(AgentRunnerNameEnum.CLAUDE_CODE)),
 
     /** An alias (`haiku`) follows the newest version; a full model id pins one */
     TRIAGE_MODEL: z.preprocess(emptyToUndefined, z.string().default('haiku')),

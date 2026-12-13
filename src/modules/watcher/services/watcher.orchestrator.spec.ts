@@ -173,7 +173,12 @@ describe('WatcherOrchestrator (unit)', () => {
         fields: { Fingerprint: incident?.fingerprint, Stage: 'Backlog' },
         tagIds: ['6-1', '6-2']
       });
-      expect(incident).toMatchObject({ verdict: 'code_bug', ticketId: 'SHOP-1', triageAttempts: 1 });
+      expect(incident).toMatchObject({
+        verdict: 'code_bug',
+        ticketId: 'SHOP-1',
+        triageAttempts: 1,
+        triagedBy: { runner: 'claude-code', model: 'claude-haiku-5-5' }
+      });
       expect(messages()).toEqual(['code_bug: Payment fails for an empty cart\nhttps://tracker.example/issue/SHOP-1']);
     });
 

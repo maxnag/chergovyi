@@ -1,4 +1,4 @@
-import { readFile, rm } from 'node:fs/promises';
+import { readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import { createMock } from '@golevelup/ts-vitest';
@@ -121,6 +121,27 @@ describe('IncidentsStore (unit)', () => {
   });
 
   describe('first load', () => {
+    it('should read an entry sorted before the runner and the model were kept', async () => {
+      const entry = {
+        fingerprint: 'f-1',
+        targetName: 'shop',
+        kind: 'log',
+        service: 'api',
+        sample: 'Order 1 failed',
+        requestIds: [],
+        count: 1,
+        firstSeenAt: '2026-01-01T10:00:00.000Z',
+        lastSeenAt: '2026-01-01T10:00:00.000Z',
+        triageAttempts: 1,
+        verdict: 'external',
+        triagedAt: '2026-01-01T10:01:00.000Z'
+      };
+
+      await writeFile(join(stateDir, 'incidents.json'), JSON.stringify({ incidents: [entry] }));
+
+      expect(await subjectUnderTest.findAll()).toEqual([entry]);
+    });
+
     it('should keep an incident recorded while another call loads the journal', async () => {
       const [{ incident }] = await Promise.all([subjectUnderTest.create(observation()), subjectUnderTest.findAll()]);
 

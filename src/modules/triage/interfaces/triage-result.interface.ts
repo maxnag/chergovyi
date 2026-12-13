@@ -1,3 +1,4 @@
+import type { AgentRunnerNameEnum } from '../../agent/enums/agent-runner-name.enum.js';
 import type { VerdictEnum } from '../../incidents/enums/verdict.enum.js';
 
 /**
@@ -52,4 +53,18 @@ export interface ITriageResult {
    * @var {number | undefined}
    */
   readonly costUSD?: number;
+
+  /**
+   * Runner that sorted it
+   *
+   * @var {AgentRunnerNameEnum}
+   */
+  readonly runner: AgentRunnerNameEnum;
+
+  /**
+   * Full id of the model that answered, when the runner reports it
+   *
+   * @var {string | undefined}
+   */
+  readonly model?: string;
 }

@@ -1,5 +1,5 @@
 /**
- * How the agent signs in to Claude
+ * How Claude Code signs in to Claude
  */
 export enum SignInMethodEnum {
   /** The owner's subscription, through the token of `claude setup-token` */
