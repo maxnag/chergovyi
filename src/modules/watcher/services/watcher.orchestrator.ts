@@ -425,6 +425,7 @@ export class WatcherOrchestrator implements OnApplicationBootstrap, OnApplicatio
         reason: result.reason,
         ticketId,
         triagedAt: startedAt,
+        triagedBy: { runner: result.runner, model: result.model },
         triageAttempts: incident.triageAttempts + 1,
         commentedAt: startedAt,
         countAtComment: incident.count
@@ -437,7 +438,9 @@ export class WatcherOrchestrator implements OnApplicationBootstrap, OnApplicatio
         verdict: result.verdict,
         ticket_id: ticketId,
         suspicious_input: result.suspiciousInput,
-        cost_usd: result.costUSD
+        cost_usd: result.costUSD,
+        runner: result.runner,
+        model: result.model
       });
 
       if (ticketId) {

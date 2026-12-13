@@ -24,6 +24,7 @@ export const incidentSchema = z.object({
   reason: z.string().optional(),
   ticketId: z.string().optional(),
   triagedAt: z.iso.datetime().optional(),
+  triagedBy: z.object({ runner: z.string(), model: z.string().optional() }).optional(),
   noticedAt: z.iso.datetime().optional(),
   commentedAt: z.iso.datetime().optional(),
   countAtComment: z.number().int().nonnegative().optional(),

@@ -4,12 +4,12 @@ import { fileURLToPath } from 'node:url';
 
 import { Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { z } from 'zod';
 
 import { resolveSettingPath } from '../../../common/helpers/path.helper.js';
-import { withoutTrailingSlash } from '../../../common/helpers/url.helper.js';
 import type { IEnv } from '../../../config/env.schema.js';
-import { ClaudeRunner } from '../../agent/services/claude.runner.js';
+import { AgentAbilityEnum } from '../../agent/enums/agent-ability.enum.js';
+import { AgentTaskEnum } from '../../agent/enums/agent-task.enum.js';
+import { AgentRunnersService } from '../../agent/services/agent-runners.service.js';
 import { withoutFences } from '../../incidents/helpers/fence.helper.js';
 import type { IIncident } from '../../incidents/schemas/incident.schema.js';
 import type { ITarget } from '../../targets/schemas/target.schema.js';
@@ -27,43 +27,15 @@ import { triageAnswerSchema } from '../schemas/triage-answer.schema.js';
 const PROMPT_FILE = fileURLToPath(new URL('../prompts/triage.md', import.meta.url));
 
 /**
- * Tools of sorting: reading the code of the repository and its history, and Loki. Nothing writes, nothing reaches
- * another system: the agent reads untrusted log text, so it gets no tool that acts. The target may add the read tools
- * of its own MCP servers
+ * What sorting may do: read the code of the repository, its history and the logs. The target may add the read tools of
+ * its own MCP servers
  *
- * @type {readonly string[]}
+ * @type {readonly AgentAbilityEnum[]}
  */
-const ALLOWED_TOOLS: readonly string[] = [
-  'Read',
-  'Glob',
-  'Grep',
-  'Bash(git log *)',
-  'Bash(git show *)',
-  'Bash(git blame *)',
-  'mcp__loki__*'
-];
-
-/**
- * Version of JSON Schema for the answer: Claude Code refuses the default of Zod, draft 2020-12, before the run starts
- *
- * @type {string}
- */
-const JSON_SCHEMA_TARGET = 'draft-07';
-
-/**
- * Tools sorting never gets, whatever a setting allows
- *
- * @type {readonly string[]}
- */
-const DISALLOWED_TOOLS: readonly string[] = [
-  'Edit',
-  'Write',
-  'NotebookEdit',
-  'WebFetch',
-  'WebSearch',
-  'mcp__youtrack__*',
-  'mcp__context7__*',
-  'mcp__github__*'
+const ABILITIES: readonly AgentAbilityEnum[] = [
+  AgentAbilityEnum.READ_REPOSITORY,
+  AgentAbilityEnum.READ_GIT_HISTORY,
+  AgentAbilityEnum.READ_LOGS
 ];
 
 /**
@@ -73,11 +45,11 @@ const DISALLOWED_TOOLS: readonly string[] = [
 @Injectable()
 export class TriageAgent {
   /**
-   * @param {ClaudeRunner} claudeRunner
+   * @param {AgentRunnersService} agentRunnersService
    * @param {ConfigService<IEnv, true>} configService
    */
   constructor(
-    private readonly claudeRunner: ClaudeRunner,
+    private readonly agentRunnersService: AgentRunnersService,
     private readonly configService: ConfigService<IEnv, true>
   ) {}
 
@@ -94,22 +66,27 @@ export class TriageAgent {
    */
   async processIncident(target: ITarget, incident: IIncident, lokiURL: string): Promise<ITriageResult> {
     const prompt = renderTemplate(await readFile(PROMPT_FILE, 'utf8'), this.promptValues(target, incident));
-    const run = await this.claudeRunner.run({
+    const runner = this.agentRunnersService.forTask(AgentTaskEnum.TRIAGE);
+    const run = await runner.run({
+      task: AgentTaskEnum.TRIAGE,
       prompt,
       cwd: target.repositoryPath,
+      abilities: ABILITIES,
+      answerSchema: triageAnswerSchema,
       model: this.configService.get('TRIAGE_MODEL', { infer: true }),
-      allowedTools: [...ALLOWED_TOOLS, ...target.agent.allowedTools],
-      disallowedTools: [...DISALLOWED_TOOLS, ...target.agent.disallowedTools],
-      extraMCPConfigs: target.agent.mcpConfigs.map(path => resolveSettingPath(join(target.repositoryPath, path))),
-      jsonSchema: z.toJSONSchema(triageAnswerSchema, { target: JSON_SCHEMA_TARGET }),
-      lokiURL: this.lokiURLForMCP(lokiURL)
+      targetTools: {
+        mcpConfigs: target.agent.mcpConfigs.map(path => resolveSettingPath(join(target.repositoryPath, path))),
+        allowedTools: target.agent.allowedTools,
+        disallowedTools: target.agent.disallowedTools
+      },
+      logsURL: lokiURL
     });
+    const { answer } = run;
 
-    if (run.structuredOutput === undefined) {
+    if (!answer) {
       throw new Error(`Sorting gave no answer: ${run.problem ?? 'unknown'}`);
     }
 
-    const answer = triageAnswerSchema.parse(run.structuredOutput);
     const place = await placeInRepository(target.repositoryPath, answer.suspect_file, answer.suspect_line);
 
     return {
@@ -124,7 +101,9 @@ export class TriageAgent {
       },
       place,
       suspiciousInput: answer.suspicious_input,
-      costUSD: run.costUSD
+      costUSD: run.costUSD,
+      runner: runner.name,
+      model: run.model
     };
   }
 
@@ -152,22 +131,5 @@ export class TriageAgent {
       stack: incident.stack ? withoutFences(incident.stack) : '—',
       loki_selector: target.loki.selector
     };
-  }
-
-  /**
-   * The Loki MCP server runs in a container: a loopback address of Loki becomes `LOKI_MCP_HOST`
-   *
-   * @param {string} lokiURL
-   *
-   * @returns {string}
-   */
-  private lokiURLForMCP(lokiURL: string): string {
-    const url = new URL(lokiURL);
-
-    if (['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname)) {
-      url.hostname = this.configService.get('LOKI_MCP_HOST', { infer: true });
-    }
-
-    return withoutTrailingSlash(url.toString());
   }
 }

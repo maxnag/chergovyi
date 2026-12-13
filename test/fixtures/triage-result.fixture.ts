@@ -1,3 +1,4 @@
+import { AgentRunnerNameEnum } from '../../src/modules/agent/enums/agent-runner-name.enum.js';
 import { VerdictEnum } from '../../src/modules/incidents/enums/verdict.enum.js';
 import type { ITriageResult } from '../../src/modules/triage/interfaces/triage-result.interface.js';
 
@@ -21,6 +22,8 @@ export function triageResultFixture(changes: Partial<ITriageResult> = {}): ITria
     },
     place: 'src/order.service.ts:10',
     suspiciousInput: false,
+    runner: AgentRunnerNameEnum.CLAUDE_CODE,
+    model: 'claude-haiku-5-5',
     ...changes
   };
 }

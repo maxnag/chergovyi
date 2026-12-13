@@ -5,17 +5,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { targetFixture } from '../../../../test/fixtures/target.fixture.js';
 import { configByKey } from '../../../../test/helpers/config.helper.js';
-import { runCommand } from '../../../common/helpers/run-command.helper.js';
-import { SignInMethodEnum } from '../../agent/enums/sign-in-method.enum.js';
-import { ClaudeRunner } from '../../agent/services/claude.runner.js';
+import { AgentRunnersService } from '../../agent/services/agent-runners.service.js';
 import { HealthChecker } from '../../health/services/health.checker.js';
 import { LokiClient } from '../../loki/services/loki.client.js';
 import { DiscoverService } from '../../targets/services/discover.service.js';
 import { TargetsService } from '../../targets/services/targets.service.js';
 import { YouTrackClient } from '../../tickets/services/you-track.client.js';
 import { PreflightService } from './preflight.service.js';
-
-vi.mock('../../../common/helpers/run-command.helper.js', () => ({ runCommand: vi.fn() }));
 
 /**
  * Every variable the watcher needs, with fictional values
@@ -35,7 +31,7 @@ describe('PreflightService (unit)', () => {
   let subjectUnderTest: PreflightService;
   let targetsService: DeepMocked<TargetsService>;
   let youTrackClient: DeepMocked<YouTrackClient>;
-  let claudeRunner: DeepMocked<ClaudeRunner>;
+  let agentRunnersService: DeepMocked<AgentRunnersService>;
   let healthChecker: DeepMocked<HealthChecker>;
 
   /**
@@ -60,7 +56,7 @@ describe('PreflightService (unit)', () => {
         { provide: LokiClient, useValue: createMock<LokiClient>({ isReady: vi.fn().mockResolvedValue(true) }) },
         { provide: HealthChecker, useValue: healthChecker },
         { provide: YouTrackClient, useValue: youTrackClient },
-        { provide: ClaudeRunner, useValue: claudeRunner },
+        { provide: AgentRunnersService, useValue: agentRunnersService },
         { provide: ConfigService, useValue: configService }
       ]
     }).compile();
@@ -68,8 +64,6 @@ describe('PreflightService (unit)', () => {
   }
 
   beforeEach(async () => {
-    vi.mocked(runCommand).mockReset();
-    vi.mocked(runCommand).mockResolvedValue({ code: 0, stdout: '2.1.0', stderr: '', timedOut: false });
     targetsService = createMock<TargetsService>();
     targetsService.findAll.mockResolvedValue([targetFixture(process.cwd())]);
     youTrackClient = createMock<YouTrackClient>();
@@ -81,8 +75,8 @@ describe('PreflightService (unit)', () => {
         ['Stage', 'state[1]']
       ])
     });
-    claudeRunner = createMock<ClaudeRunner>();
-    claudeRunner.findSignInMethods.mockReturnValue([SignInMethodEnum.SUBSCRIPTION]);
+    agentRunnersService = createMock<AgentRunnersService>();
+    agentRunnersService.validateAll.mockResolvedValue([]);
     healthChecker = createMock<HealthChecker>();
     healthChecker.check.mockResolvedValue({ ok: true });
     await build(VARIABLES);
@@ -106,8 +100,10 @@ describe('PreflightService (unit)', () => {
     await expect(subjectUnderTest.validateAll()).resolves.toHaveLength(1);
   });
 
-  it('should list every missing variable and the missing sign-in', async () => {
-    claudeRunner.findSignInMethods.mockReturnValue([]);
+  it('should list every missing variable and what stops an agent runner', async () => {
+    agentRunnersService.validateAll.mockResolvedValue([
+      'CLAUDE_CODE_OAUTH_TOKEN (from `claude setup-token`) or ANTHROPIC_API_KEY is not set'
+    ]);
     await moduleFixture.close();
     await build({ COMMAND_TIMEOUT_MS: 1000 });
 
@@ -120,12 +116,10 @@ describe('PreflightService (unit)', () => {
     expect(error.message).toContain('CLAUDE_CODE_OAUTH_TOKEN (from `claude setup-token`) or ANTHROPIC_API_KEY is not set');
   });
 
-  it('should stop when claude is missing or fails', async () => {
-    vi.mocked(runCommand).mockRejectedValueOnce(new Error('claude could not start'));
-    await expect(subjectUnderTest.validateAll()).rejects.toThrow('`claude` is not installed or not on PATH');
+  it('should stop when an agent runner cannot work', async () => {
+    agentRunnersService.validateAll.mockResolvedValue(['`claude` is not installed or not on PATH']);
 
-    vi.mocked(runCommand).mockResolvedValueOnce({ code: 1, stdout: '', stderr: '', timedOut: false });
-    await expect(subjectUnderTest.validateAll()).rejects.toThrow('`claude --version` ended with code 1');
+    await expect(subjectUnderTest.validateAll()).rejects.toThrow('`claude` is not installed or not on PATH');
   });
 
   it('should stop on a broken targets file', async () => {

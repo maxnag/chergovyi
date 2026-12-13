@@ -41,6 +41,10 @@ cp config/targets.example.json config/targets.local.json
    URL, or a command of the project that prints `host:port`), its log files, the YouTrack project and the tag ids.
 3. `pnpm start`. The checks before the start list everything that is missing.
 
+Each task of the agent has its runner and model in `.env`: `TRIAGE_RUNNER` (`claude-code`, the only runner)
+and `TRIAGE_MODEL` (an alias such as `haiku` follows the newest version, a full model id pins one). The journal keeps
+which runner and which model version sorted each incident.
+
 On a Mac, `pnpm watch:start` runs it as a launchd service (always with `NODE_ENV=production`, logs in
 `~/Library/Logs/chergovyi/`); `pnpm watch:stop` stops it.
 
