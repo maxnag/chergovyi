@@ -154,6 +154,7 @@ describe('ClaudeCodeRunner (unit)', () => {
         expect.arrayContaining(['--max-turns', '30', '--max-budget-usd', '0.5', '--permission-mode', 'dontAsk', '--strict-mcp-config'])
       );
       expect(lastCommandLine()).toContain('--setting-sources user');
+      expect(request?.argv).toContain('--no-session-persistence');
       expect(lastCommandLine()).toMatch(/--mcp-config \S+config\/mcp\.agent\.json \/srv\/shop\/\.mcp\.json/);
       expect(request).toMatchObject({ cwd: '/srv/shop', timeoutMs: 600_000 });
     });
@@ -267,6 +268,12 @@ describe('ClaudeCodeRunner (unit)', () => {
       expect(lastEnvironment().CLAUDE_CONFIG_DIR).toMatch(/agent-home$/);
     });
 
+    it('should turn off auto memory and the history of prompts', async () => {
+      await subjectUnderTest.run(TASK);
+
+      expect(lastEnvironment()).toMatchObject({ CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1', CLAUDE_CODE_SKIP_PROMPT_HISTORY: '1' });
+    });
+
     it('should point the Loki server in a container at the host', async () => {
       await subjectUnderTest.run(TASK);
 
@@ -366,6 +373,24 @@ describeAgentRunnerContract('ClaudeCodeRunner', {
   },
   environment() {
     return vi.mocked(runCommand).mock.calls.at(-1)?.[0].env ?? {};
+  },
+  keptState() {
+    const request = vi.mocked(runCommand).mock.calls.at(-1)?.[0];
+    const kept: string[] = [];
+
+    if (!request?.argv.includes('--no-session-persistence')) {
+      kept.push('session');
+    }
+
+    if (request?.env?.CLAUDE_CODE_DISABLE_AUTO_MEMORY !== '1') {
+      kept.push('auto memory');
+    }
+
+    if (request?.env?.CLAUDE_CODE_SKIP_PROMPT_HISTORY !== '1') {
+      kept.push('prompt history');
+    }
+
+    return kept;
   },
   actingTools: /^(Edit|Write|NotebookEdit|WebFetch|WebSearch|Bash(?!\(git (log|show|blame) )|mcp__(?!loki__))/,
   signIn: { CLAUDE_CODE_OAUTH_TOKEN: 'fake-oauth', ANTHROPIC_API_KEY: 'fake-key' }

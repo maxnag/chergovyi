@@ -43,6 +43,13 @@ interface IAgentRunnerHarness {
   environment(): NodeJS.ProcessEnv;
 
   /**
+   * What the last run would keep after it ends (memory, a session, a history of prompts), in the runner's own names
+   *
+   * @returns {string[]} Empty when the run keeps nothing
+   */
+  keptState(): string[];
+
+  /**
    * Pattern of the runner's tools that write or reach another system
    *
    * @var {RegExp}
@@ -84,7 +91,8 @@ function task(abilities: readonly AgentAbilityEnum[]): IAgentTask<z.infer<typeof
 
 /**
  * The rules every runner keeps, whatever model is behind it: only the tools of the abilities, nothing that acts for a
- * read ability, an answer checked by the schema of the task, one way to sign in and none of the watcher's tokens
+ * read ability, an answer checked by the schema of the task, one way to sign in, none of the watcher's tokens and
+ * nothing kept between runs
  *
  * @param {string} name
  * @param {IAgentRunnerHarness} harness
@@ -148,6 +156,15 @@ export function describeAgentRunnerContract(name: string, harness: IAgentRunnerH
       expect(harness.environment()).not.toHaveProperty('GITHUB_TOKEN');
       expect(harness.environment()).not.toHaveProperty('YOUTRACK_TOKEN');
       expect(harness.environment()).not.toHaveProperty('TELEGRAM_BOT_TOKEN');
+    });
+
+    it('should keep no memory, session or history of prompts after a run', async () => {
+      const runner = await harness.build(harness.signIn);
+
+      harness.answer({ verdict: 'external' });
+      await runner.run(task([AgentAbilityEnum.READ_REPOSITORY]));
+
+      expect(harness.keptState()).toEqual([]);
     });
   });
 }
