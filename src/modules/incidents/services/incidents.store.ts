@@ -1,0 +1,159 @@
+import { join } from 'node:path';
+
+import { Injectable } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import { z } from 'zod';
+
+import { readJSONFile, writeJSONFile } from '../../../common/helpers/json-file.helper.js';
+import { resolveSettingPath } from '../../../common/helpers/path.helper.js';
+import type { IEnv } from '../../../config/env.schema.js';
+import { IncidentKindEnum } from '../enums/incident-kind.enum.js';
+import { fingerprint } from '../helpers/fingerprint.helper.js';
+import { sanitize } from '../helpers/sanitize.helper.js';
+import type { IObservation } from '../interfaces/observation.interface.js';
+import type { IRecordedIncident } from '../interfaces/recorded-incident.interface.js';
+import { type IIncident, incidentSchema } from '../schemas/incident.schema.js';
+
+/**
+ * Request ids kept per incident, newest last
+ *
+ * @type {number}
+ */
+const REQUEST_IDS_KEPT = 5;
+
+/**
+ * The journal file
+ */
+const journalSchema = z.object({ incidents: z.array(incidentSchema) });
+
+/**
+ * The journal of incidents in `state/incidents.json`: one entry per fingerprint, written after every change
+ */
+@Injectable()
+export class IncidentsStore {
+  /**
+   * Incidents by fingerprint, once loaded
+   *
+   * @var {Map<string, IIncident> | undefined}
+   */
+  private incidents: Map<string, IIncident> | undefined;
+
+  /**
+   * @param {ConfigService<IEnv, true>} configService
+   */
+  constructor(private readonly configService: ConfigService<IEnv, true>) {}
+
+  /**
+   * Every incident
+   *
+   * @returns {Promise<IIncident[]>}
+   */
+  async findAll(): Promise<IIncident[]> {
+    return [...(await this.load()).values()];
+  }
+
+  /**
+   * Add an occurrence: a new fingerprint opens an incident, a known one counts it. An incident resolved before opens
+   * again
+   *
+   * @param {IObservation} observation
+   *
+   * @returns {Promise<IRecordedIncident>}
+   */
+  async create(observation: IObservation): Promise<IRecordedIncident> {
+    const incidents = await this.load();
+    const key = fingerprint(observation);
+    const seenAt = observation.seenAt.toISOString();
+    const known = incidents.get(key);
+    const requestIds = observation.requestId ? [observation.requestId] : [];
+
+    const incident: IIncident = known
+      ? {
+          ...known,
+          count: known.count + 1,
+          lastSeenAt: seenAt > known.lastSeenAt ? seenAt : known.lastSeenAt,
+          requestIds: [...new Set([...known.requestIds, ...requestIds])].slice(-REQUEST_IDS_KEPT),
+          sample: known.kind === IncidentKindEnum.LOG ? known.sample : sanitize(observation.message),
+          resolvedAt: undefined
+        }
+      : {
+          fingerprint: key,
+          targetName: observation.targetName,
+          kind: observation.kind,
+          service: observation.service,
+          context: observation.context,
+          exceptionType: observation.exceptionType,
+          sample: sanitize(observation.message),
+          stack: observation.stack ? sanitize(observation.stack) : undefined,
+          requestIds,
+          count: 1,
+          firstSeenAt: seenAt,
+          lastSeenAt: seenAt,
+          triageAttempts: 0
+        };
+
+    incidents.set(key, incident);
+    await this.save();
+
+    return { incident, isNew: !known, reopened: Boolean(known?.resolvedAt) };
+  }
+
+  /**
+   * Change fields of an incident
+   *
+   * @param {string} key Fingerprint
+   * @param {Partial<IIncident>} changes
+   *
+   * @throws {Error} When no incident has the fingerprint
+   *
+   * @returns {Promise<IIncident>}
+   */
+  async update(key: string, changes: Partial<IIncident>): Promise<IIncident> {
+    const incidents = await this.load();
+    const current = incidents.get(key);
+
+    if (!current) {
+      throw new Error(`No incident ${key}`);
+    }
+
+    const incident = { ...current, ...changes, fingerprint: key };
+
+    incidents.set(key, incident);
+    await this.save();
+
+    return incident;
+  }
+
+  /**
+   * Journal from the state folder, read once
+   *
+   * @returns {Promise<Map<string, IIncident>>}
+   */
+  private async load(): Promise<Map<string, IIncident>> {
+    if (!this.incidents) {
+      const journal = await readJSONFile(this.path(), journalSchema, { incidents: [] });
+
+      this.incidents = new Map(journal.incidents.map(incident => [incident.fingerprint, incident]));
+    }
+
+    return this.incidents;
+  }
+
+  /**
+   * Write the journal
+   *
+   * @returns {Promise<void>}
+   */
+  private async save(): Promise<void> {
+    await writeJSONFile(this.path(), { incidents: [...(this.incidents?.values() ?? [])] });
+  }
+
+  /**
+   * Path of the journal
+   *
+   * @returns {string}
+   */
+  private path(): string {
+    return join(resolveSettingPath(this.configService.get('CHERGOVYI_STATE_DIR', { infer: true })), 'incidents.json');
+  }
+}

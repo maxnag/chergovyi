@@ -1,0 +1,563 @@
+import { Injectable, Logger, type OnApplicationBootstrap, type OnApplicationShutdown } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+
+import type { IEnv } from '../../../config/env.schema.js';
+import { tailLogFiles } from '../../health/helpers/log-tail.helper.js';
+import { HealthChecker } from '../../health/services/health.checker.js';
+import { IncidentKindEnum } from '../../incidents/enums/incident-kind.enum.js';
+import { VerdictEnum } from '../../incidents/enums/verdict.enum.js';
+import { sanitize } from '../../incidents/helpers/sanitize.helper.js';
+import type { IIncident } from '../../incidents/schemas/incident.schema.js';
+import { IncidentsStore } from '../../incidents/services/incidents.store.js';
+import { LimitsService } from '../../limits/services/limits.service.js';
+import { errorQuery } from '../../loki/helpers/log-entry.helper.js';
+import { LokiCursorStore } from '../../loki/services/loki-cursor.store.js';
+import { LokiClient } from '../../loki/services/loki.client.js';
+import { TelegramNotifier } from '../../notify/services/telegram.notifier.js';
+import { PreflightService } from '../../preflight/services/preflight.service.js';
+import type { ITarget } from '../../targets/schemas/target.schema.js';
+import { DiscoverService } from '../../targets/services/discover.service.js';
+import { ticketDescription, ticketSummary } from '../../tickets/helpers/ticket-text.helper.js';
+import { YouTrackClient } from '../../tickets/services/you-track.client.js';
+import type { ITriageResult } from '../../triage/interfaces/triage-result.interface.js';
+import { TriageAgent } from '../../triage/services/triage.agent.js';
+
+/**
+ * Nanoseconds in a millisecond
+ *
+ * @type {bigint}
+ */
+const NS_PER_MS = 1_000_000n;
+
+/**
+ * Lines of each log file attached to a target that is down
+ *
+ * @type {number}
+ */
+const TAIL_LINES = 40;
+
+/**
+ * Characters of a sample quoted in a message
+ *
+ * @type {number}
+ */
+const QUOTED_SAMPLE = 300;
+
+/**
+ * Verdicts that make a ticket
+ *
+ * @type {ReadonlySet<VerdictEnum>}
+ */
+const TICKET_VERDICTS: ReadonlySet<VerdictEnum> = new Set([VerdictEnum.CODE_BUG, VerdictEnum.UNKNOWN]);
+
+/**
+ * Words for a person about a problem of the whole target
+ *
+ * @type {Readonly<Record<string, string>>}
+ */
+const PROBLEM_TITLES: Readonly<Record<string, string>> = {
+  [IncidentKindEnum.TARGET_DOWN]: 'The target is down',
+  [IncidentKindEnum.LOKI_UNREACHABLE]: 'Loki of the target cannot be read, the watcher is blind'
+};
+
+/**
+ * The loop of the watcher: every `POLL_INTERVAL_MS` it reads the new error lines of each target from Loki and checks
+ * its health, records what it found in the journal, has new incidents sorted once their grouping window has passed,
+ * and comments repeats on their tickets. One pass runs at a time
+ */
+@Injectable()
+export class WatcherOrchestrator implements OnApplicationBootstrap, OnApplicationShutdown {
+  /**
+   * Logger of the class
+   *
+   * @var {Logger}
+   */
+  private readonly logger = new Logger(WatcherOrchestrator.name);
+
+  /**
+   * Targets that passed the checks
+   *
+   * @var {readonly ITarget[]}
+   */
+  private targets: readonly ITarget[] = [];
+
+  /**
+   * Timer of the loop
+   *
+   * @var {NodeJS.Timeout | undefined}
+   */
+  private timer: NodeJS.Timeout | undefined;
+
+  /**
+   * The pass in progress
+   *
+   * @var {Promise<void> | undefined}
+   */
+  private pass: Promise<void> | undefined;
+
+  /**
+   * Failed health checks in a row, by target
+   *
+   * @var {Map<string, number>}
+   */
+  private readonly healthFailures = new Map<string, number>();
+
+  /**
+   * Last found address of Loki, by target: the agent gets it for its Loki server
+   *
+   * @var {Map<string, string>}
+   */
+  private readonly lokiURLs = new Map<string, string>();
+
+  /**
+   * When the owner was last told the run limit is reached, in milliseconds since the epoch
+   *
+   * @var {number}
+   */
+  private limitNoticedAtMs = 0;
+
+  /**
+   * Whether the pause was already logged
+   *
+   * @var {boolean}
+   */
+  private pauseLogged = false;
+
+  /**
+   * @param {PreflightService} preflightService
+   * @param {DiscoverService} discoverService
+   * @param {LokiClient} lokiClient
+   * @param {LokiCursorStore} lokiCursorStore
+   * @param {HealthChecker} healthChecker
+   * @param {IncidentsStore} incidentsStore
+   * @param {LimitsService} limitsService
+   * @param {TriageAgent} triageAgent
+   * @param {YouTrackClient} youTrackClient
+   * @param {TelegramNotifier} telegramNotifier
+   * @param {ConfigService<IEnv, true>} configService
+   */
+  constructor(
+    private readonly preflightService: PreflightService,
+    private readonly discoverService: DiscoverService,
+    private readonly lokiClient: LokiClient,
+    private readonly lokiCursorStore: LokiCursorStore,
+    private readonly healthChecker: HealthChecker,
+    private readonly incidentsStore: IncidentsStore,
+    private readonly limitsService: LimitsService,
+    private readonly triageAgent: TriageAgent,
+    private readonly youTrackClient: YouTrackClient,
+    private readonly telegramNotifier: TelegramNotifier,
+    private readonly configService: ConfigService<IEnv, true>
+  ) {}
+
+  /**
+   * Check everything, then start the loop
+   *
+   * @throws {Error} When a check stops the start
+   *
+   * @returns {Promise<void>}
+   */
+  async onApplicationBootstrap(): Promise<void> {
+    this.targets = await this.preflightService.validateAll();
+    this.timer = setInterval(() => this.startPass(), this.configService.get('POLL_INTERVAL_MS', { infer: true }));
+    this.logger.log({ message: 'Watcher started', targets: this.targets.map(target => target.name) });
+    this.startPass();
+  }
+
+  /**
+   * Stop the loop and wait for the pass in progress
+   *
+   * @returns {Promise<void>}
+   */
+  async onApplicationShutdown(): Promise<void> {
+    clearInterval(this.timer);
+    await this.pass;
+  }
+
+  /**
+   * Start a pass unless one is running
+   *
+   * @returns {void}
+   */
+  private startPass(): void {
+    if (this.pass) {
+      return;
+    }
+
+    this.pass = this.processPass()
+      .catch((error: unknown) =>
+        this.logger.error(
+          { message: 'Pass failed', exception_type: (error as Error).name, error_message: (error as Error).message },
+          (error as Error).stack
+        )
+      )
+      .finally(() => {
+        this.pass = undefined;
+      });
+  }
+
+  /**
+   * One pass over every target
+   *
+   * @returns {Promise<void>}
+   */
+  private async processPass(): Promise<void> {
+    const results = await Promise.allSettled(
+      this.targets.map(async target => Promise.all([this.readLoki(target), this.checkHealth(target)]))
+    );
+
+    for (const result of results) {
+      if (result.status === 'rejected') {
+        this.logger.warn({ message: 'Watching a target failed', error_message: String(result.reason) });
+      }
+    }
+
+    await this.processPending();
+    await this.processRepeats();
+  }
+
+  /**
+   * New error lines of a target into the journal
+   *
+   * @param {ITarget} target
+   *
+   * @returns {Promise<void>}
+   */
+  private async readLoki(target: ITarget): Promise<void> {
+    const nowNs = BigInt(Date.now()) * NS_PER_MS;
+    let fresh;
+
+    try {
+      const baseURL = await this.discoverService.resolve(target.loki.address, target.repositoryPath);
+      const startNs = await this.lokiCursorStore.findStart(target.name, nowNs);
+      const entries = await this.lokiClient.findAll(baseURL, errorQuery(target.loki.selector, target.loki.levels), startNs, nowNs);
+
+      fresh = await this.lokiCursorStore.update(target.name, entries, nowNs);
+      this.lokiURLs.set(target.name, baseURL);
+    } catch (error) {
+      this.discoverService.forget(target.loki.address, target.repositoryPath);
+      await this.reportProblem(target, IncidentKindEnum.LOKI_UNREACHABLE, (error as Error).message);
+
+      return;
+    }
+
+    await this.resolveProblem(target, IncidentKindEnum.LOKI_UNREACHABLE);
+
+    for (const entry of fresh) {
+      const { incident, isNew } = await this.incidentsStore.create({
+        targetName: target.name,
+        kind: IncidentKindEnum.LOG,
+        service: entry.service,
+        context: entry.context,
+        exceptionType: entry.exceptionType,
+        message: entry.message,
+        stack: entry.stack,
+        requestId: entry.requestId,
+        seenAt: new Date(entry.timestampMs)
+      });
+
+      if (isNew) {
+        this.logger.log({
+          message: 'New incident',
+          target: target.name,
+          fingerprint: incident.fingerprint,
+          service: incident.service,
+          context: incident.context
+        });
+      }
+    }
+  }
+
+  /**
+   * One health check; several failures in a row make the target down
+   *
+   * @param {ITarget} target
+   *
+   * @returns {Promise<void>}
+   */
+  private async checkHealth(target: ITarget): Promise<void> {
+    const result = await this.healthChecker.check(target);
+
+    if (result.ok) {
+      this.healthFailures.set(target.name, 0);
+      await this.resolveProblem(target, IncidentKindEnum.TARGET_DOWN);
+
+      return;
+    }
+
+    const failures = (this.healthFailures.get(target.name) ?? 0) + 1;
+
+    this.healthFailures.set(target.name, failures);
+    this.logger.debug({ message: 'Health check failed', target: target.name, failures, problem: result.problem });
+
+    if (failures >= this.configService.get('HEALTH_FAILURES_TO_ALERT', { infer: true })) {
+      const tail = await tailLogFiles(target.logFiles, TAIL_LINES);
+
+      await this.reportProblem(
+        target,
+        IncidentKindEnum.TARGET_DOWN,
+        tail ? `${result.problem}\n\n${tail}` : (result.problem ?? 'health check failed')
+      );
+    }
+  }
+
+  /**
+   * Record a problem of the whole target and tell the owner when it is new, back, or not told for a while. Loki out
+   * of reach is not sorted: the agent cannot read Loki either
+   *
+   * @param {ITarget} target
+   * @param {IncidentKindEnum} kind
+   * @param {string} problem
+   *
+   * @returns {Promise<void>}
+   */
+  private async reportProblem(target: ITarget, kind: IncidentKindEnum, problem: string): Promise<void> {
+    const nowMs = Date.now();
+    const { incident, isNew, reopened } = await this.incidentsStore.create({
+      targetName: target.name,
+      kind,
+      service: kind,
+      message: problem,
+      seenAt: new Date(nowMs)
+    });
+    const changes: Partial<IIncident> = {};
+
+    if (kind === IncidentKindEnum.LOKI_UNREACHABLE && !incident.verdict) {
+      Object.assign(changes, { verdict: VerdictEnum.EXTERNAL, reason: 'Loki is out of reach; not sorted' });
+    }
+
+    if (isNew || reopened || this.isDue(incident.noticedAt, nowMs)) {
+      await this.telegramNotifier.send(
+        target.name,
+        `${PROBLEM_TITLES[kind] ?? kind}: ${sanitize(problem.split('\n')[0] ?? '').slice(0, QUOTED_SAMPLE)}`
+      );
+      changes.noticedAt = new Date(nowMs).toISOString();
+    }
+
+    if (Object.keys(changes).length > 0) {
+      await this.incidentsStore.update(incident.fingerprint, changes);
+    }
+  }
+
+  /**
+   * Close the open problems of a kind and tell the owner
+   *
+   * @param {ITarget} target
+   * @param {IncidentKindEnum} kind
+   *
+   * @returns {Promise<void>}
+   */
+  private async resolveProblem(target: ITarget, kind: IncidentKindEnum): Promise<void> {
+    const open = (await this.incidentsStore.findAll()).filter(
+      incident => incident.targetName === target.name && incident.kind === kind && !incident.resolvedAt
+    );
+
+    for (const incident of open) {
+      await this.incidentsStore.update(incident.fingerprint, { resolvedAt: new Date().toISOString() });
+      await this.telegramNotifier.send(target.name, `Recovered: ${PROBLEM_TITLES[kind] ?? kind}`);
+    }
+  }
+
+  /**
+   * Sort the incidents whose grouping window has passed, within the pause and the run limit
+   *
+   * @returns {Promise<void>}
+   */
+  private async processPending(): Promise<void> {
+    const nowMs = Date.now();
+    const windowMs = this.configService.get('GROUP_WINDOW_MS', { infer: true });
+    const maxAttempts = this.configService.get('TRIAGE_MAX_ATTEMPTS', { infer: true });
+    const pending = (await this.incidentsStore.findAll()).filter(
+      incident => !incident.verdict && Date.parse(incident.firstSeenAt) + windowMs <= nowMs && incident.triageAttempts < maxAttempts
+    );
+
+    if (pending.length === 0) {
+      return;
+    }
+
+    if (await this.limitsService.isPaused()) {
+      if (!this.pauseLogged) {
+        this.logger.log({ message: 'Agent paused by the pause file', pending: pending.length });
+        this.pauseLogged = true;
+      }
+
+      return;
+    }
+
+    this.pauseLogged = false;
+
+    for (const incident of pending) {
+      const target = this.targets.find(candidate => candidate.name === incident.targetName);
+      const lokiURL = this.lokiURLs.get(incident.targetName);
+
+      if (!target || !lokiURL) {
+        continue;
+      }
+
+      if (!(await this.limitsService.acquireRun(Date.now()))) {
+        await this.noticeLimit(target, pending.length);
+
+        return;
+      }
+
+      await this.triage(target, incident, lokiURL);
+    }
+  }
+
+  /**
+   * Sort one incident and keep the outcome
+   *
+   * @param {ITarget} target
+   * @param {IIncident} incident
+   * @param {string} lokiURL
+   *
+   * @returns {Promise<void>}
+   */
+  private async triage(target: ITarget, incident: IIncident, lokiURL: string): Promise<void> {
+    const startedAt = new Date().toISOString();
+
+    try {
+      const result = await this.triageAgent.processIncident(target, incident, lokiURL);
+      const ticketId = TICKET_VERDICTS.has(result.verdict) ? await this.openTicket(target, incident, result) : undefined;
+
+      await this.incidentsStore.update(incident.fingerprint, {
+        verdict: result.verdict,
+        reason: result.reason,
+        ticketId,
+        triagedAt: startedAt,
+        triageAttempts: incident.triageAttempts + 1,
+        commentedAt: startedAt,
+        countAtComment: incident.count
+      });
+
+      this.logger.log({
+        message: 'Incident sorted',
+        target: target.name,
+        fingerprint: incident.fingerprint,
+        verdict: result.verdict,
+        ticket_id: ticketId,
+        suspicious_input: result.suspiciousInput,
+        cost_usd: result.costUSD
+      });
+
+      if (ticketId) {
+        const warning = result.suspiciousInput ? '\nThe log held text that reads as instructions to the agent.' : '';
+
+        await this.telegramNotifier.send(
+          target.name,
+          `${result.verdict}: ${result.summary}${warning}\n${this.youTrackClient.linkOf(ticketId)}`
+        );
+      }
+    } catch (error) {
+      const attempts = incident.triageAttempts + 1;
+
+      await this.incidentsStore.update(incident.fingerprint, { triageAttempts: attempts });
+      this.logger.warn({
+        message: 'Sorting failed',
+        target: target.name,
+        fingerprint: incident.fingerprint,
+        attempts,
+        error_message: (error as Error).message
+      });
+
+      if (attempts >= this.configService.get('TRIAGE_MAX_ATTEMPTS', { infer: true })) {
+        await this.telegramNotifier.send(
+          target.name,
+          `Could not sort ${incident.fingerprint} after ${attempts} attempts: ${(error as Error).message}`
+        );
+      }
+    }
+  }
+
+  /**
+   * The ticket of an incident: the open one of its fingerprint gets a comment, otherwise a new one is made from the
+   * checked answer of the agent
+   *
+   * @param {ITarget} target
+   * @param {IIncident} incident
+   * @param {ITriageResult} result
+   *
+   * @throws {Error} When YouTrack refuses or does not answer
+   *
+   * @returns {Promise<string>} Readable id
+   */
+  private async openTicket(target: ITarget, incident: IIncident, result: ITriageResult): Promise<string> {
+    const { project, fingerprintField, stage, tags } = target.youTrack;
+    const known = await this.youTrackClient.findFirst(
+      project,
+      `{${fingerprintField}}: ${incident.fingerprint} {${stage.field}}: -{${stage.done}}`
+    );
+
+    if (known) {
+      await this.youTrackClient.createComment(known, `Sorted again as \`${result.verdict}\`: ${result.reason}`);
+
+      return known;
+    }
+
+    return this.youTrackClient.createIssue({
+      project,
+      summary: ticketSummary(target.name, result),
+      description: ticketDescription(incident, result),
+      fields: { [fingerprintField]: incident.fingerprint, [stage.field]: stage.initial },
+      tagIds: [tags.autofix, result.verdict === VerdictEnum.CODE_BUG ? tags.codeBug : tags.unknown]
+    });
+  }
+
+  /**
+   * Comment the repeats of an incident on its ticket, at most once per `REPEAT_NOTICE_MS`, without the agent
+   *
+   * @returns {Promise<void>}
+   */
+  private async processRepeats(): Promise<void> {
+    const nowMs = Date.now();
+    const due = (await this.incidentsStore.findAll()).filter(
+      incident => incident.ticketId && incident.count > (incident.countAtComment ?? 0) && this.isDue(incident.commentedAt, nowMs)
+    );
+
+    for (const incident of due) {
+      const since = incident.countAtComment ?? 0;
+      const text = `Seen ${incident.count - since} more times since ${incident.commentedAt ?? incident.firstSeenAt}: ${incident.count} in total, the last at ${incident.lastSeenAt}.`;
+
+      try {
+        await this.youTrackClient.createComment(incident.ticketId as string, text);
+        await this.incidentsStore.update(incident.fingerprint, {
+          commentedAt: new Date(nowMs).toISOString(),
+          countAtComment: incident.count
+        });
+      } catch (error) {
+        this.logger.warn({ message: 'Ticket comment failed', ticket_id: incident.ticketId, error_message: (error as Error).message });
+      }
+    }
+  }
+
+  /**
+   * Tell the owner the run limit stopped sorting, at most once per `REPEAT_NOTICE_MS`
+   *
+   * @param {ITarget} target
+   * @param {number} pending
+   *
+   * @returns {Promise<void>}
+   */
+  private async noticeLimit(target: ITarget, pending: number): Promise<void> {
+    const nowMs = Date.now();
+
+    this.logger.log({ message: 'Run limit reached', pending });
+
+    if (nowMs - this.limitNoticedAtMs >= this.configService.get('REPEAT_NOTICE_MS', { infer: true })) {
+      this.limitNoticedAtMs = nowMs;
+      await this.telegramNotifier.send(target.name, `AGENT_RUNS_PER_HOUR reached, ${pending} incidents wait for sorting`);
+    }
+  }
+
+  /**
+   * Whether a repeated notice is due
+   *
+   * @param {string | undefined} lastAt Moment of the last notice
+   * @param {number} nowMs
+   *
+   * @returns {boolean}
+   */
+  private isDue(lastAt: string | undefined, nowMs: number): boolean {
+    return !lastAt || nowMs - Date.parse(lastAt) >= this.configService.get('REPEAT_NOTICE_MS', { infer: true });
+  }
+}

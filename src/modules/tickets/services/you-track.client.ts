@@ -1,0 +1,235 @@
+import { Injectable } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import { z } from 'zod';
+
+import type { IEnv } from '../../../config/env.schema.js';
+import type { INewIssue } from '../interfaces/new-issue.interface.js';
+import type { IProjectInfo } from '../interfaces/project-info.interface.js';
+
+/**
+ * Tags the token sees, as YouTrack sends them
+ */
+const tagsSchema = z.array(z.looseObject({ id: z.string(), name: z.string() }));
+
+/**
+ * Projects with their custom fields, as YouTrack sends them
+ */
+const projectsSchema = z.array(
+  z.looseObject({
+    id: z.string(),
+    shortName: z.string(),
+    customFields: z.array(z.looseObject({ field: z.looseObject({ name: z.string(), fieldType: z.looseObject({ id: z.string() }) }) }))
+  })
+);
+
+/**
+ * Issues found by a search, as YouTrack sends them
+ */
+const issuesSchema = z.array(z.looseObject({ idReadable: z.string() }));
+
+/**
+ * A created issue, as YouTrack sends it
+ */
+const createdIssueSchema = z.looseObject({ idReadable: z.string() });
+
+/**
+ * Type of an issue's custom field in a request, by the type of the project's field; a string field takes its value
+ * as it is, the others take `{ name }`
+ *
+ * @type {Readonly<Record<string, string>>}
+ */
+const ISSUE_FIELD_TYPES: Readonly<Record<string, string>> = {
+  string: 'SimpleIssueCustomField',
+  'state[1]': 'StateIssueCustomField',
+  'enum[1]': 'SingleEnumIssueCustomField',
+  'ownedField[1]': 'SingleOwnedIssueCustomField',
+  'version[1]': 'SingleVersionIssueCustomField',
+  'build[1]': 'SingleBuildIssueCustomField'
+};
+
+/**
+ * The REST API of YouTrack. Every write to the tracker goes through here, made by the watcher from a checked answer of
+ * the agent: the agent itself has no tool of YouTrack
+ */
+@Injectable()
+export class YouTrackClient {
+  /**
+   * Projects already looked up, by short name
+   *
+   * @var {Map<string, Promise<IProjectInfo>>}
+   */
+  private readonly projects = new Map<string, Promise<IProjectInfo>>();
+
+  /**
+   * @param {ConfigService<IEnv, true>} configService
+   */
+  constructor(private readonly configService: ConfigService<IEnv, true>) {}
+
+  /**
+   * The first ticket a search of a project finds
+   *
+   * @param {string} project Short name
+   * @param {string} query Rest of the search after the project, in the query language of YouTrack
+   *
+   * @throws {Error} When YouTrack refuses or does not answer
+   *
+   * @returns {Promise<string | undefined>} Readable id
+   */
+  async findFirst(project: string, query: string): Promise<string | undefined> {
+    const search = new URLSearchParams({ query: `project: {${project}} ${query}`, fields: 'idReadable', $top: '1' });
+    const issues = issuesSchema.parse(await this.request(`/api/issues?${search.toString()}`, { method: 'GET' }));
+
+    return issues[0]?.idReadable;
+  }
+
+  /**
+   * Open a ticket
+   *
+   * @param {INewIssue} issue
+   *
+   * @throws {Error} When the project or a field is not found, or YouTrack refuses or does not answer
+   *
+   * @returns {Promise<string>} Readable id
+   */
+  async createIssue(issue: INewIssue): Promise<string> {
+    const project = await this.findProject(issue.project);
+    const customFields = Object.entries(issue.fields).map(([name, value]) => {
+      const fieldType = project.fieldTypes.get(name);
+      const $type = fieldType ? ISSUE_FIELD_TYPES[fieldType] : undefined;
+
+      if (!$type) {
+        throw new Error(`The field ${name} of ${issue.project} is missing or of a type the watcher cannot set (${fieldType ?? 'none'})`);
+      }
+
+      return { name, $type, value: fieldType === 'string' ? value : { name: value } };
+    });
+    const created = createdIssueSchema.parse(
+      await this.request('/api/issues?fields=idReadable', {
+        method: 'POST',
+        body: JSON.stringify({
+          project: { id: project.id },
+          summary: issue.summary,
+          description: issue.description,
+          customFields,
+          tags: issue.tagIds.map(id => ({ id }))
+        })
+      })
+    );
+
+    return created.idReadable;
+  }
+
+  /**
+   * A project with the types of its fields; looked up once
+   *
+   * @param {string} shortName
+   *
+   * @throws {Error} When the token sees no such project
+   *
+   * @returns {Promise<IProjectInfo>}
+   */
+  async findProject(shortName: string): Promise<IProjectInfo> {
+    let project = this.projects.get(shortName);
+
+    if (!project) {
+      project = this.lookUpProject(shortName);
+      this.projects.set(shortName, project);
+      project.catch(() => this.projects.delete(shortName));
+    }
+
+    return project;
+  }
+
+  /**
+   * Add a comment to a ticket
+   *
+   * @param {string} ticketId Readable id, `PROJECT-123`
+   * @param {string} text Markdown
+   *
+   * @throws {Error} When YouTrack refuses or does not answer
+   *
+   * @returns {Promise<void>}
+   */
+  async createComment(ticketId: string, text: string): Promise<void> {
+    await this.request(`/api/issues/${encodeURIComponent(ticketId)}/comments?fields=id`, {
+      method: 'POST',
+      body: JSON.stringify({ text })
+    });
+  }
+
+  /**
+   * Ids of the tags the token can see
+   *
+   * @throws {Error} When YouTrack refuses or does not answer
+   *
+   * @returns {Promise<Set<string>>}
+   */
+  async findTagIds(): Promise<Set<string>> {
+    const tags = tagsSchema.parse(await this.request('/api/tags?fields=id,name&$top=1000', { method: 'GET' }));
+
+    return new Set(tags.map(tag => tag.id));
+  }
+
+  /**
+   * Link to a ticket for a person
+   *
+   * @param {string} ticketId
+   *
+   * @returns {string}
+   */
+  linkOf(ticketId: string): string {
+    return `${this.configService.get('YOUTRACK_URL', { infer: true }) ?? ''}/issue/${ticketId}`;
+  }
+
+  /**
+   * Look a project up by its short name
+   *
+   * @param {string} shortName
+   *
+   * @throws {Error}
+   *
+   * @returns {Promise<IProjectInfo>}
+   */
+  private async lookUpProject(shortName: string): Promise<IProjectInfo> {
+    const fields = 'id,shortName,customFields(field(name,fieldType(id)))';
+    const projects = projectsSchema.parse(await this.request(`/api/admin/projects?fields=${fields}&$top=1000`, { method: 'GET' }));
+    const project = projects.find(candidate => candidate.shortName === shortName);
+
+    if (!project) {
+      throw new Error(`The token sees no YouTrack project ${shortName}`);
+    }
+
+    return { id: project.id, fieldTypes: new Map(project.customFields.map(({ field }) => [field.name, field.fieldType.id])) };
+  }
+
+  /**
+   * One request with the token and a timeout
+   *
+   * @param {string} path
+   * @param {RequestInit} init
+   *
+   * @throws {Error}
+   *
+   * @returns {Promise<unknown>}
+   */
+  private async request(path: string, init: RequestInit): Promise<unknown> {
+    const baseURL = this.configService.get('YOUTRACK_URL', { infer: true });
+    const token = this.configService.get('YOUTRACK_TOKEN', { infer: true });
+
+    if (!baseURL || !token) {
+      throw new Error('YOUTRACK_URL and YOUTRACK_TOKEN are not set');
+    }
+
+    const response = await fetch(`${baseURL}${path}`, {
+      ...init,
+      headers: { Accept: 'application/json', 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      signal: AbortSignal.timeout(this.configService.get('HTTP_TIMEOUT_MS', { infer: true }))
+    });
+
+    if (!response.ok) {
+      throw new Error(`YouTrack answered ${response.status} to ${init.method ?? 'GET'} ${path.split('?')[0]}`);
+    }
+
+    return response.json();
+  }
+}
