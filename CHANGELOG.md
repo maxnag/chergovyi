@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.1](https://github.com/maxnag/chergovyi/compare/v0.2.0...v0.2.1) (2026-12-13)
+
+
+### Bug Fixes
+
+* **tickets:** read YouTrack field types a team member can see ([#5](https://github.com/maxnag/chergovyi/issues/5)) ([e8abc9f](https://github.com/maxnag/chergovyi/commit/e8abc9f0a0e1ecaf416d9ea1a1720bcc13433fc4))
+
 ## [0.2.0](https://github.com/maxnag/chergovyi/compare/v0.1.0...v0.2.0) (2026-12-13)
 
 
