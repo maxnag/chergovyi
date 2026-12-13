@@ -7,6 +7,7 @@ import { ConfigService } from '@nestjs/config';
 import type { IEnv } from '../../../config/env.schema.js';
 import { AgentRunnerNameEnum } from '../../agent/enums/agent-runner-name.enum.js';
 import { FixStatusEnum } from '../../incidents/enums/fix-status.enum.js';
+import { runsOf } from '../../incidents/helpers/fix-runs.helper.js';
 import { sanitize } from '../../incidents/helpers/sanitize.helper.js';
 import type { IIncident } from '../../incidents/schemas/incident.schema.js';
 import { IncidentsStore } from '../../incidents/services/incidents.store.js';
@@ -45,8 +46,9 @@ const CO_AUTHORS: Readonly<Record<AgentRunnerNameEnum, { readonly name: string; 
 const ENDED = 'Fix ended';
 
 /**
- * Takes one `code_bug` incident to a commit on a branch of its own: worktree, install, plan, fix, diff gate, the
- * regression test red without the fix and green with it, the checks of the target, the diff gate again, the commit.
+ * Takes one `code_bug` incident to a commit on a branch of its own: worktree, install, the checks of the untouched base,
+ * plan, fix, diff gate, the regression test red without the fix and green with it, the checks of the target, the diff
+ * gate again, the commit; the commit takes the tag needs-owner off the ticket.
  * The model writes the plan and the change; the code checks, commits and decides. A fix that cannot pass waits for
  * the owner: the stage Review, the tag needs-owner, a message
  */
@@ -124,13 +126,20 @@ export class FixPipeline {
   async processIncident(target: ITarget, incident: IIncident & { readonly ticketId: string }, signal: AbortSignal): Promise<void> {
     const settings = target.fix;
     const startedAt = new Date().toISOString();
+    const runs = runsOf(incident.fix) + 1;
 
     if (!settings) {
       return;
     }
 
-    this.logger.log({ message: 'Fix started', target: target.name, fingerprint: incident.fingerprint, ticket_id: incident.ticketId });
-    await this.incidentsStore.update(incident.fingerprint, { fix: { status: FixStatusEnum.PLANNED, attempts: 0, startedAt } });
+    this.logger.log({
+      message: 'Fix started',
+      target: target.name,
+      fingerprint: incident.fingerprint,
+      ticket_id: incident.ticketId,
+      runs
+    });
+    await this.incidentsStore.update(incident.fingerprint, { fix: { status: FixStatusEnum.PLANNED, attempts: 0, runs, startedAt } });
 
     let context: IFixContext | undefined;
 
@@ -142,16 +151,29 @@ export class FixPipeline {
       );
 
       await this.incidentsStore.update(incident.fingerprint, {
-        fix: { status: FixStatusEnum.PLANNED, attempts: 0, branch: worktree.branch, worktree: worktree.path, startedAt }
+        fix: { status: FixStatusEnum.PLANNED, attempts: 0, runs, branch: worktree.branch, worktree: worktree.path, startedAt }
       });
 
+      const prepared = { target, settings, incident, worktree, conventions: '', signal };
       const install = await this.checksRunner.install(settings, worktree.path, signal);
 
       if (!install.ok) {
         await this.end(
-          { target, settings, incident, worktree, conventions: '', signal },
+          prepared,
           install.aborted ? FixStatusEnum.INTERRUPTED : FixStatusEnum.FAILED,
           `install failed: ${install.command ?? ''}\n${install.tail ?? ''}`
+        );
+
+        return;
+      }
+
+      const base = await this.checksRunner.runChecks(settings, worktree.path, signal);
+
+      if (!base.ok) {
+        await this.end(
+          prepared,
+          base.aborted ? FixStatusEnum.INTERRUPTED : FixStatusEnum.FAILED,
+          `the base fails the checks before any change: ${base.command ?? ''}\n${base.tail ?? ''}`
         );
 
         return;
@@ -439,12 +461,18 @@ export class FixPipeline {
       fixedBy: { runner: run.runner, model: run.model },
       endedAt: new Date().toISOString()
     });
-    await this.tryTicket(context, async () =>
-      this.youTrackClient.createComment(
+    await this.tryTicket(context, async () => {
+      const { needsOwner } = target.youTrack.tags;
+
+      await this.youTrackClient.createComment(
         incident.ticketId,
         `Fix committed on the local branch \`${worktree.branch}\`, commit \`${commit.slice(0, 12)}\`: ${run.summary}\n\nFiles: ${listOf(changed)}`
-      )
-    );
+      );
+
+      if (needsOwner) {
+        await this.youTrackClient.removeTag(incident.ticketId, needsOwner);
+      }
+    });
     await this.telegramNotifier.send(
       target.name,
       `Fix of ${incident.ticketId} committed on ${worktree.branch}, waits for review\n${this.youTrackClient.linkOf(incident.ticketId)}`

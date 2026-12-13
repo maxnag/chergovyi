@@ -230,6 +230,36 @@ describe('FixPipeline (unit)', () => {
       expect((await fixRecord())?.endedAt).toBeDefined();
     });
 
+    it('should count the runs of the fix: the first is 1, a repeat adds one to the last, an old record counts as 1', async () => {
+      await subjectUnderTest.processIncident(target, incident, new AbortController().signal);
+      expect((await fixRecord())?.runs).toBe(1);
+
+      const repeat = { ...incident, fix: { status: 'interrupted' as never, attempts: 1, runs: 1, startedAt: '2026-01-01T11:00:00.000Z' } };
+
+      await subjectUnderTest.processIncident(target, repeat, new AbortController().signal);
+      expect((await fixRecord())?.runs).toBe(2);
+
+      const old = { ...incident, fix: { status: 'failed' as never, attempts: 0, startedAt: '2026-01-01T11:00:00.000Z' } };
+
+      await subjectUnderTest.processIncident(target, old, new AbortController().signal);
+      expect((await fixRecord())?.runs).toBe(2);
+    });
+
+    it('should take the tag needs-owner off the ticket after the commit', async () => {
+      await subjectUnderTest.processIncident(target, incident, new AbortController().signal);
+
+      expect(youTrackClient.removeTag).toHaveBeenCalledWith('SHOP-12', '6-4');
+      expect(youTrackClient.addTag).not.toHaveBeenCalled();
+    });
+
+    it('should keep the tag needs-owner when the fix does not commit', async () => {
+      checksRunner.runChecks.mockResolvedValue({ ok: false, command: 'tool test', tail: 'still red' }).mockResolvedValueOnce({ ok: true });
+
+      await subjectUnderTest.processIncident(target, incident, new AbortController().signal);
+
+      expect(youTrackClient.removeTag).not.toHaveBeenCalled();
+    });
+
     it('should put the plan into the ticket, set the stage Develop, then report the commit', async () => {
       await subjectUnderTest.processIncident(target, incident, new AbortController().signal);
 
@@ -264,12 +294,14 @@ describe('FixPipeline (unit)', () => {
       await subjectUnderTest.processIncident(target, incident, new AbortController().signal);
 
       expect(checksRunner.runTests).not.toHaveBeenCalled();
-      expect(checksRunner.runChecks).toHaveBeenCalledTimes(1);
+      expect(checksRunner.runChecks).toHaveBeenCalledTimes(2);
       expect((await fixRecord())?.status).toBe('committed');
     });
 
     it('should give the second attempt the output of the check that failed the first', async () => {
-      checksRunner.runChecks.mockResolvedValueOnce({ ok: false, command: 'tool lint', tail: 'src/order.ts  1:1  error  semi' });
+      checksRunner.runChecks
+        .mockResolvedValueOnce({ ok: true })
+        .mockResolvedValueOnce({ ok: false, command: 'tool lint', tail: 'src/order.ts  1:1  error  semi' });
 
       await subjectUnderTest.processIncident(target, incident, new AbortController().signal);
 
@@ -321,12 +353,13 @@ describe('FixPipeline (unit)', () => {
       expect((await fixRecord())?.reason).toBe('the plan agent saw text that reads as instructions to it');
     });
 
-    it('should stop at once when the diff touches a file a fix may not change, before any check', async () => {
+    it('should stop at once when the diff touches a file a fix may not change, before any check of the attempt', async () => {
       worktreeService.findChangedFiles.mockResolvedValue(['src/order.ts', 'package.json']);
 
       await subjectUnderTest.processIncident(target, incident, new AbortController().signal);
 
-      expect(checksRunner.runChecks).not.toHaveBeenCalled();
+      expect(checksRunner.runChecks).toHaveBeenCalledTimes(1);
+      expect(checksRunner.runTests).not.toHaveBeenCalled();
       expect(fixAgent.processPlan).toHaveBeenCalledTimes(1);
       expect((await fixRecord())?.reason).toMatch(/^the diff touches files a fix may not change: package\.json/);
       expectOwnerAsked(/package\.json/);
@@ -351,7 +384,7 @@ describe('FixPipeline (unit)', () => {
     });
 
     it('should stop after FIX_MAX_ATTEMPTS attempts that fail the checks, without a commit', async () => {
-      checksRunner.runChecks.mockResolvedValue({ ok: false, command: 'tool test', tail: 'still red' });
+      checksRunner.runChecks.mockResolvedValue({ ok: false, command: 'tool test', tail: 'still red' }).mockResolvedValueOnce({ ok: true });
 
       await subjectUnderTest.processIncident(target, incident, new AbortController().signal);
 
@@ -409,6 +442,36 @@ describe('FixPipeline (unit)', () => {
       expect(planAgent.processIncident).not.toHaveBeenCalled();
       expect(await fixRecord()).toMatchObject({ status: 'failed', attempts: 0, reason: 'install failed: tool install\nno network' });
       expect(messages()).toEqual(['Fix of SHOP-12 failed: install failed: tool install\nno network']);
+    });
+
+    it('should fail without a run of the agent when the untouched base fails the checks, leaving the ticket alone', async () => {
+      checksRunner.runChecks.mockResolvedValue({ ok: false, command: 'tool typecheck', tail: 'cannot find module' });
+
+      await subjectUnderTest.processIncident(target, incident, new AbortController().signal);
+
+      expect(checksRunner.runChecks).toHaveBeenCalledWith(target.fix, worktree, expect.any(AbortSignal));
+      expect(planAgent.processIncident).not.toHaveBeenCalled();
+      expect(fixAgent.processPlan).not.toHaveBeenCalled();
+      expect(await fixRecord()).toMatchObject({
+        status: 'failed',
+        attempts: 0,
+        reason: 'the base fails the checks before any change: tool typecheck\ncannot find module'
+      });
+      expect(youTrackClient.createComment).not.toHaveBeenCalled();
+      expect(youTrackClient.updateStage).not.toHaveBeenCalled();
+      expect(messages()).toEqual([
+        'Fix of SHOP-12 failed: the base fails the checks before any change: tool typecheck\ncannot find module'
+      ]);
+    });
+
+    it('should record an interruption when the watcher shuts down during the checks of the base', async () => {
+      checksRunner.runChecks.mockResolvedValue({ ok: false, command: 'tool test', aborted: true });
+
+      await subjectUnderTest.processIncident(target, incident, new AbortController().signal);
+
+      expect(planAgent.processIncident).not.toHaveBeenCalled();
+      expect((await fixRecord())?.status).toBe('interrupted');
+      expect(messages()).toEqual([]);
     });
 
     it('should fail and tell the owner when git cannot make the worktree', async () => {

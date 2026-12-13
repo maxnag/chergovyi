@@ -4,7 +4,9 @@ import { ConfigService } from '@nestjs/config';
 import type { IEnv } from '../../../config/env.schema.js';
 import { FixPipeline } from '../../fix/services/fix.pipeline.js';
 import { WorktreeService } from '../../fix/services/worktree.service.js';
+import { FixStatusEnum } from '../../incidents/enums/fix-status.enum.js';
 import { VerdictEnum } from '../../incidents/enums/verdict.enum.js';
+import { runsOf } from '../../incidents/helpers/fix-runs.helper.js';
 import type { IIncident } from '../../incidents/schemas/incident.schema.js';
 import { IncidentsStore } from '../../incidents/services/incidents.store.js';
 import { RunKindEnum } from '../../limits/enums/run-kind.enum.js';
@@ -13,7 +15,7 @@ import type { ITarget } from '../../targets/schemas/target.schema.js';
 import { TargetsService } from '../../targets/services/targets.service.js';
 
 /**
- * An incident a fix may start for: a `code_bug` with a ticket and no fix yet
+ * An incident a fix may start for: a `code_bug` with a ticket whose fix never ran or is due again
  */
 interface IFixCandidate extends IIncident {
   /**
@@ -52,6 +54,13 @@ export class FixScheduler implements OnApplicationShutdown {
    * @var {AbortController}
    */
   private readonly shutdown = new AbortController();
+
+  /**
+   * Moment this watcher started: a fix still `planned` from before it was abandoned by a process that died
+   *
+   * @var {number}
+   */
+  private readonly startedAtMs = Date.now();
 
   /**
    * @param {FixPipeline} fixPipeline
@@ -161,8 +170,41 @@ export class FixScheduler implements OnApplicationShutdown {
     return incidents
       .filter(
         (incident): incident is IFixCandidate =>
-          incident.verdict === VerdictEnum.CODE_BUG && Boolean(incident.ticketId) && !incident.fix && names.has(incident.targetName)
+          incident.verdict === VerdictEnum.CODE_BUG && Boolean(incident.ticketId) && names.has(incident.targetName) && this.isDue(incident)
       )
       .sort((a, b) => (a.triagedAt ?? a.firstSeenAt).localeCompare(b.triagedAt ?? b.firstSeenAt));
+  }
+
+  /**
+   * Whether the fix of an incident may run now: it never ran; or within `FIX_MAX_RUNS_PER_INCIDENT` its last run was
+   * interrupted, abandoned by a process that died, or ended `already_fixed` or `failed` before the error was seen again.
+   * A fix that waits for the owner or is committed never runs again by itself
+   *
+   * @param {IIncident} incident
+   *
+   * @returns {boolean}
+   */
+  private isDue(incident: IIncident): boolean {
+    const { fix } = incident;
+
+    if (!fix) {
+      return true;
+    }
+
+    if (runsOf(fix) >= this.configService.get('FIX_MAX_RUNS_PER_INCIDENT', { infer: true })) {
+      return false;
+    }
+
+    switch (fix.status) {
+      case FixStatusEnum.INTERRUPTED:
+        return true;
+      case FixStatusEnum.PLANNED:
+        return Date.parse(fix.startedAt) < this.startedAtMs;
+      case FixStatusEnum.ALREADY_FIXED:
+      case FixStatusEnum.FAILED:
+        return Boolean(fix.endedAt) && incident.lastSeenAt > (fix.endedAt as string);
+      default:
+        return false;
+    }
   }
 }

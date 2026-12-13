@@ -68,7 +68,7 @@ describe('FixScheduler (unit)', () => {
 
     const configService = createMock<ConfigService>();
 
-    configService.get.mockImplementation(configByKey({ FIX_MAX_OPEN: 3 }));
+    configService.get.mockImplementation(configByKey({ FIX_MAX_OPEN: 3, FIX_MAX_RUNS_PER_INCIDENT: 2 }));
     moduleFixture = await Test.createTestingModule({
       providers: [
         FixScheduler,
@@ -114,6 +114,75 @@ describe('FixScheduler (unit)', () => {
 
     expect(fixPipeline.processIncident).not.toHaveBeenCalled();
     expect(limitsService.acquireRun).not.toHaveBeenCalled();
+  });
+
+  describe('a repeat of the fix', () => {
+    /**
+     * A fix that ran once and ended
+     *
+     * @param {string} status
+     * @param {Partial<NonNullable<IIncident['fix']>>} changes
+     *
+     * @returns {NonNullable<IIncident['fix']>}
+     */
+    function ended(status: string, changes: Partial<NonNullable<IIncident['fix']>> = {}): NonNullable<IIncident['fix']> {
+      return {
+        status: status as never,
+        attempts: 1,
+        runs: 1,
+        startedAt: '2026-01-01T11:00:00.000Z',
+        endedAt: '2026-01-01T12:00:00.000Z',
+        ...changes
+      };
+    }
+
+    /**
+     * Whether a fix starts for the only incident in the journal
+     *
+     * @param {Partial<IIncident>} changes
+     *
+     * @returns {Promise<boolean>}
+     */
+    async function startsFor(changes: Partial<IIncident>): Promise<boolean> {
+      incidentsStore.findAll.mockResolvedValue([defect(changes)]);
+      await startAndWait();
+
+      return fixPipeline.processIncident.mock.calls.length > 0;
+    }
+
+    it('should run again at once after an interruption', async () => {
+      expect(await startsFor({ fix: ended('interrupted') })).toBe(true);
+    });
+
+    it('should run again a fix left planned by a watcher that died, not one planned by this watcher', async () => {
+      expect(await startsFor({ fix: ended('planned', { endedAt: undefined }) })).toBe(true);
+    });
+
+    it('should not take a fix planned after this watcher started as abandoned', async () => {
+      const startedAt = new Date(Date.now() + 60_000).toISOString();
+
+      expect(await startsFor({ fix: ended('planned', { startedAt, endedAt: undefined }) })).toBe(false);
+    });
+
+    it.each(['already_fixed', 'failed'])('should run again after %s once the error is seen after the end', async status => {
+      expect(await startsFor({ lastSeenAt: '2026-01-01T12:00:01.000Z', fix: ended(status) })).toBe(true);
+    });
+
+    it.each(['already_fixed', 'failed'])('should not run again after %s while the error is not seen after the end', async status => {
+      expect(await startsFor({ lastSeenAt: '2026-01-01T12:00:00.000Z', fix: ended(status) })).toBe(false);
+    });
+
+    it.each(['needs_owner', 'committed'])('should never run again after %s', async status => {
+      expect(await startsFor({ lastSeenAt: '2026-01-02T00:00:00.000Z', fix: ended(status) })).toBe(false);
+    });
+
+    it('should stop at FIX_MAX_RUNS_PER_INCIDENT runs', async () => {
+      expect(await startsFor({ fix: ended('interrupted', { runs: 2 }) })).toBe(false);
+    });
+
+    it('should count a record without runs as one run', async () => {
+      expect(await startsFor({ fix: ended('interrupted', { runs: undefined }) })).toBe(true);
+    });
   });
 
   it('should take the earliest sorted defect first, one at a time', async () => {

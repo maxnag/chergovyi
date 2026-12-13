@@ -58,17 +58,23 @@ A `code_bug` with a ticket of a project with a `fix` block is fixed outside the 
 
 1. A new worktree in `CHERGOVYI_WORKTREES_DIR`, on a branch `fix/<ticket>-<words>` from the latest
    `origin/<baseBranch>`; the branch tracks nothing and is never pushed.
-2. The `install` commands of the project prepare it: dependencies, then the builds its checks need.
+2. The `install` commands of the project prepare it: dependencies, then the builds its checks need. Then the
+   `checks` run on the untouched worktree: when the base fails them, the fix fails before any run of the model.
 3. The plan: the agent reads the worktree and answers whether to fix, which files and which spec. The ticket gets the
    plan and the stage `Develop`.
 4. The fix: the agent changes only the files the plan may change. A regression spec must fail without the change and
    pass with it; with `regressionTest: optional` a fix without a spec is taken when no spec of `testPaths` fits.
 5. The `checks` of the project; a failed one goes to the next attempt with its output, up to `FIX_MAX_ATTEMPTS`.
-6. A commit with the hooks of the project; the ticket gets the branch and the commit, you get a message.
+6. A commit with the hooks of the project; the ticket gets the branch and the commit and loses the needs-owner tag,
+   you get a message.
 
 A fix that cannot pass — files of the owner, dependencies, configuration, failed checks, a refused commit — stops,
 sets the stage `Review` and the needs-owner tag. A defect whose file differs from `origin` (an edit not committed or
 not pushed) gets no ticket and no fix. Worktrees and branches stay until you remove them.
+
+A fix runs again, up to `FIX_MAX_RUNS_PER_INCIDENT` runs per error, on a new branch: at once after the watcher stopped
+in the middle of it, and after `already_fixed` or `failed` once the error is seen again. A fix that waits for you or is
+committed never runs again by itself.
 
 ```json
 "fix": {
@@ -85,7 +91,8 @@ not pushed) gets no ticket and no fix. Worktrees and branches stay until you rem
 ```
 
 Every command is a program and its arguments, without a shell, run by the watcher, never by the model. The project's
-`CLAUDE.md`, `.claude/rules/*.md` and the `conventionFiles` go into the prompts of the plan and the fix. At most
+`CLAUDE.md`, `.claude/rules/*.md` and the `conventionFiles` go into the prompts of the plan and the fix; the watcher
+does not start when a convention file cannot be read. At most
 `FIX_RUNS_PER_DAY` fixes a day and `FIX_MAX_OPEN` branches of fixes not merged yet per project.
 
 ## Safety

@@ -7,6 +7,13 @@ import type { INewIssue } from '../interfaces/new-issue.interface.js';
 import type { IProjectInfo } from '../interfaces/project-info.interface.js';
 
 /**
+ * Status of an answer about something that does not exist
+ *
+ * @type {number}
+ */
+const NOT_FOUND = 404;
+
+/**
  * Tags the token sees, as YouTrack sends them
  */
 const tagsSchema = z.array(z.looseObject({ id: z.string(), name: z.string() }));
@@ -200,6 +207,20 @@ export class YouTrackClient {
   }
 
   /**
+   * Remove a tag from a ticket; a tag the ticket lacks is not an error
+   *
+   * @param {string} ticketId Readable id
+   * @param {string} tagId Database id of the tag
+   *
+   * @throws {Error} When YouTrack refuses or does not answer
+   *
+   * @returns {Promise<void>}
+   */
+  async removeTag(ticketId: string, tagId: string): Promise<void> {
+    await this.request(`/api/issues/${encodeURIComponent(ticketId)}/tags/${encodeURIComponent(tagId)}`, { method: 'DELETE' }, true);
+  }
+
+  /**
    * Values of a field of the whole YouTrack, by the name of the field
    *
    * @param {string} field
@@ -298,12 +319,13 @@ export class YouTrackClient {
    *
    * @param {string} path
    * @param {RequestInit} init
+   * @param {boolean} notFoundIsEmpty Whether `404` means there is nothing to change, as for a tag the ticket lacks
    *
    * @throws {Error}
    *
-   * @returns {Promise<unknown>}
+   * @returns {Promise<unknown>} Nothing for an empty body
    */
-  private async request(path: string, init: RequestInit): Promise<unknown> {
+  private async request(path: string, init: RequestInit, notFoundIsEmpty = false): Promise<unknown> {
     const baseURL = this.configService.get('YOUTRACK_URL', { infer: true });
     const token = this.configService.get('YOUTRACK_TOKEN', { infer: true });
 
@@ -317,10 +339,16 @@ export class YouTrackClient {
       signal: AbortSignal.timeout(this.configService.get('HTTP_TIMEOUT_MS', { infer: true }))
     });
 
+    if (notFoundIsEmpty && response.status === NOT_FOUND) {
+      return undefined;
+    }
+
     if (!response.ok) {
       throw new Error(`YouTrack answered ${response.status} to ${init.method ?? 'GET'} ${path.split('?')[0]}`);
     }
 
-    return response.json();
+    const text = await response.text();
+
+    return text ? (JSON.parse(text) as unknown) : undefined;
   }
 }
