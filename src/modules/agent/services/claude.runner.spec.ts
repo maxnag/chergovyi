@@ -96,6 +96,7 @@ describe('ClaudeRunner (unit)', () => {
       expect(request?.argv).toEqual(
         expect.arrayContaining(['--max-turns', '30', '--max-budget-usd', '0.5', '--permission-mode', 'dontAsk', '--strict-mcp-config'])
       );
+      expect(request?.argv.join(' ')).toContain('--setting-sources user');
       expect(request?.argv.join(' ')).toContain('--allowedTools Read mcp__loki__* mcp__shop-db__* --disallowedTools Edit');
       expect(request?.argv.join(' ')).toMatch(/--mcp-config \S+config\/mcp\.agent\.json \/srv\/shop\/\.mcp\.json/);
       expect(request).toMatchObject({ cwd: '/srv/shop', timeoutMs: 600_000 });
@@ -115,6 +116,20 @@ describe('ClaudeRunner (unit)', () => {
       vi.mocked(runCommand).mockResolvedValue({ code: 1, stdout: '', stderr: 'not signed in', timedOut: false });
 
       expect((await subjectUnderTest.run(REQUEST)).problem).toBe('exit code 1, no JSON result: not signed in');
+    });
+
+    it('should quote the end of the output, where the error that stopped the run stands', async () => {
+      vi.mocked(runCommand).mockResolvedValue({
+        code: 1,
+        stdout: '',
+        stderr: `${'Warning: something minor. '.repeat(20)}\nError: --json-schema is not a valid JSON Schema\n`,
+        timedOut: false
+      });
+
+      const { problem } = await subjectUnderTest.run(REQUEST);
+
+      expect(problem).toMatch(/Error: --json-schema is not a valid JSON Schema$/);
+      expect(problem?.length).toBeLessThanOrEqual('exit code 1, no JSON result: '.length + 300);
     });
 
     it('should report a run without a structured answer', async () => {

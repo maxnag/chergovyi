@@ -44,6 +44,13 @@ const ALLOWED_TOOLS: readonly string[] = [
 ];
 
 /**
+ * Version of JSON Schema for the answer: Claude Code refuses the default of Zod, draft 2020-12, before the run starts
+ *
+ * @type {string}
+ */
+const JSON_SCHEMA_TARGET = 'draft-07';
+
+/**
  * Tools sorting never gets, whatever a setting allows
  *
  * @type {readonly string[]}
@@ -94,7 +101,7 @@ export class TriageAgent {
       allowedTools: [...ALLOWED_TOOLS, ...target.agent.allowedTools],
       disallowedTools: [...DISALLOWED_TOOLS, ...target.agent.disallowedTools],
       extraMCPConfigs: target.agent.mcpConfigs.map(path => resolveSettingPath(join(target.repositoryPath, path))),
-      jsonSchema: z.toJSONSchema(triageAnswerSchema),
+      jsonSchema: z.toJSONSchema(triageAnswerSchema, { target: JSON_SCHEMA_TARGET }),
       lokiURL: this.lokiURLForMCP(lokiURL)
     });
 
