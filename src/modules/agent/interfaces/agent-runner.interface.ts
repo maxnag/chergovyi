@@ -9,7 +9,8 @@ import type { IAgentTask } from './agent-task.interface.js';
  * - a read ability gives no tool that writes or reaches another system: the agent reads untrusted log text, so
  *   tickets, comments and messages are made by the watcher from the checked answer;
  * - the answer is checked by the schema of the task before it is returned; an answer that fails is a `problem`;
- * - the run signs in one way only and gets a short list of machine variables, never the tokens of the watcher
+ * - the run signs in one way only and gets a short list of machine variables, never the tokens of the watcher;
+ * - a run keeps no memory and no session: it starts from nothing, and what outlives it is written by the watcher
  */
 export interface IAgentRunner {
   /**

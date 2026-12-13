@@ -304,7 +304,8 @@ export class ClaudeCodeRunner implements IAgentRunner {
 
   /**
    * Command line of a run; the prompt stands first, before the options that take lists. `--setting-sources user` reads
-   * only the settings of the agent's profile: the settings and hooks of the target's repository never apply to it
+   * only the settings of the agent's profile: the settings and hooks of the target's repository never apply to it.
+   * `--no-session-persistence` leaves no transcript on disk: the masked log text of a run ends with the run
    *
    * @param {IAgentTask<T>} task
    * @param {IClaudeCodeRun} run
@@ -329,6 +330,7 @@ export class ClaudeCodeRunner implements IAgentRunner {
       'dontAsk',
       '--setting-sources',
       'user',
+      '--no-session-persistence',
       '--strict-mcp-config',
       '--mcp-config',
       AGENT_MCP_CONFIG,
@@ -349,8 +351,9 @@ export class ClaudeCodeRunner implements IAgentRunner {
   /**
    * Environment of a run: only the variables of the machine it needs to start, then one way to sign in, the profile
    * of the agent, the address of Loki for its MCP server, and for the guard hook the repository the agent may read and
-   * the MCP tools it may call. `process.env` is read here on purpose: a child process needs `PATH` and `HOME`, which
-   * the configuration does not hold
+   * the MCP tools it may call. Auto memory and prompt history are off: a run starts from nothing and leaves nothing a
+   * line of a log could plant for the next one. `process.env` is read here on purpose: a child process needs `PATH`
+   * and `HOME`, which the configuration does not hold
    *
    * @param {IAgentTask<T>} task
    * @param {IClaudeCodeRun} run
@@ -374,6 +377,8 @@ export class ClaudeCodeRunner implements IAgentRunner {
     return {
       ...environment,
       CLAUDE_CONFIG_DIR: AGENT_HOME,
+      CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1',
+      CLAUDE_CODE_SKIP_PROMPT_HISTORY: '1',
       CHERGOVYI_LOKI_URL: this.lokiURLForMCP(task.logsURL),
       CHERGOVYI_REPOSITORY: task.cwd,
       CHERGOVYI_ALLOWED_MCP: allowedMCP.join(',')

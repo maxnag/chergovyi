@@ -64,6 +64,9 @@ live in a temporary folder, the prompt of the sorting agent is guarded by a snap
   the answer by the task's Zod schema. Every runner passes the shared suite `test/agent-runner.contract.ts`.
 - The agent gets one way to sign in (the subscription before an API key) and a short list of machine variables, never
   the tokens of YouTrack or the bot (`ClaudeCodeRunner`).
+- A run of the agent keeps no memory, session or history of prompts: it starts from nothing, and what outlives it (the
+  journal, a ticket, a message) is written by the watcher. For Claude Code the runner turns them off, and its profile
+  turns auto memory off too.
 - Texts of a target's log are masked (`sanitize`) before they reach a prompt, a ticket or a message; text a model wrote
   is also made inert (`inertMarkdown`): no images, no HTML, no working links.
 - A new incident waits `GROUP_WINDOW_MS` before it is sorted; `state/PAUSE` stops every run of the agent.
