@@ -103,6 +103,17 @@ describe('TriageAgent (unit)', () => {
     expect(request).toMatchObject({ cwd: repository, model: 'haiku', extraMCPConfigs: [] });
   });
 
+  it('should describe the answer in JSON Schema draft 07, which Claude Code accepts', async () => {
+    await subjectUnderTest.processIncident(target, incidentFixture(), 'http://127.0.0.1:3100');
+
+    const schema = claudeRunner.run.mock.calls[0]?.[0].jsonSchema;
+
+    expect(schema?.$schema).toBe('http://json-schema.org/draft-07/schema#');
+    expect(schema?.required).toEqual(
+      expect.arrayContaining(['verdict', 'reason', 'suspect_file', 'suspect_line', 'summary', 'description', 'suspicious_input'])
+    );
+  });
+
   it('should point the Loki server in a container at the host', async () => {
     await subjectUnderTest.processIncident(target, incidentFixture(), 'http://127.0.0.1:3100');
 

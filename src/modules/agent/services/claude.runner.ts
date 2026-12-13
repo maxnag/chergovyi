@@ -70,7 +70,7 @@ const MACHINE_VARIABLES: readonly string[] = [
 const MCP_PREFIX = 'mcp__';
 
 /**
- * Characters of a failed run's output quoted in the problem
+ * Characters of the end of a failed run's output quoted in the problem
  *
  * @type {number}
  */
@@ -131,7 +131,8 @@ export class ClaudeRunner {
     try {
       output = claudeOutputSchema.parse(JSON.parse(result.stdout));
     } catch {
-      const quoted = (result.stderr || result.stdout).slice(0, QUOTED_OUTPUT);
+      /** The end: warnings come first, the error that stopped the run comes last */
+      const quoted = (result.stderr || result.stdout).trim().slice(-QUOTED_OUTPUT);
 
       return { problem: `exit code ${result.code}, no JSON result: ${quoted}`, durationMs };
     }
@@ -146,7 +147,8 @@ export class ClaudeRunner {
   }
 
   /**
-   * Command line of a run; the prompt stands first, before the options that take lists
+   * Command line of a run; the prompt stands first, before the options that take lists. `--setting-sources user` reads
+   * only the settings of the agent's profile: the settings and hooks of the target's repository never apply to it
    *
    * @param {IClaudeRunRequest} request
    *
@@ -168,6 +170,8 @@ export class ClaudeRunner {
       String(this.configService.get('AGENT_MAX_BUDGET_USD', { infer: true })),
       '--permission-mode',
       'dontAsk',
+      '--setting-sources',
+      'user',
       '--strict-mcp-config',
       '--mcp-config',
       AGENT_MCP_CONFIG,
