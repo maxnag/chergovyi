@@ -153,8 +153,8 @@ describe('PreflightService (unit)', () => {
 
     const error = (await subjectUnderTest.validateAll().catch((caught: unknown) => caught)) as Error;
 
-    expect(error.message).toContain('shop: the field Fingerprint of SHOP is missing or not a string field');
-    expect(error.message).toContain('shop: the field Stage of SHOP is missing');
+    expect(error.message).toContain('shop: the field Fingerprint is missing in YouTrack or not a string field');
+    expect(error.message).toContain('shop: the field Stage is missing in YouTrack');
   });
 
   it('should stop when the repository of a target does not exist', async () => {

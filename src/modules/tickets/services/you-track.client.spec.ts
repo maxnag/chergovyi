@@ -7,21 +7,24 @@ import { configByKey } from '../../../../test/helpers/config.helper.js';
 import { YouTrackClient } from './you-track.client.js';
 
 /**
- * A project of a fictional tracker with its fields
+ * Projects of a fictional tracker, as a member of a team sees them: without their fields
  *
  * @type {readonly unknown[]}
  */
 const PROJECTS: readonly unknown[] = [
   { id: '0-1', shortName: 'BLOG', customFields: [] },
-  {
-    id: '0-7',
-    shortName: 'SHOP',
-    customFields: [
-      { field: { name: 'Fingerprint', fieldType: { id: 'string' } } },
-      { field: { name: 'Stage', fieldType: { id: 'state[1]' } } },
-      { field: { name: 'Owners', fieldType: { id: 'user[*]' } } }
-    ]
-  }
+  { id: '0-7', shortName: 'SHOP', customFields: [] }
+];
+
+/**
+ * Custom fields of the fictional tracker with their types
+ *
+ * @type {readonly unknown[]}
+ */
+const FIELDS: readonly unknown[] = [
+  { name: 'Fingerprint', fieldType: { id: 'string' } },
+  { name: 'Stage', fieldType: { id: 'state[1]' } },
+  { name: 'Owners', fieldType: { id: 'user[*]' } }
 ];
 
 /**
@@ -56,6 +59,23 @@ function bodyOf(init: RequestInit): unknown {
  */
 function answer(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
+}
+
+/**
+ * Answer of the fictional tracker by address: its projects, its fields, or a created issue
+ *
+ * @param {Parameters<typeof fetch>[0]} input
+ *
+ * @returns {Promise<Response>}
+ */
+async function tracker(input: Parameters<typeof fetch>[0]): Promise<Response> {
+  const url = urlOf(input);
+
+  if (url.includes('/api/admin/projects')) {
+    return Promise.resolve(answer(PROJECTS));
+  }
+
+  return Promise.resolve(url.includes('/api/admin/customFieldSettings/customFields') ? answer(FIELDS) : answer({ idReadable: 'SHOP-13' }));
 }
 
 describe('YouTrackClient (unit)', () => {
@@ -120,8 +140,8 @@ describe('YouTrackClient (unit)', () => {
   });
 
   describe('createIssue', () => {
-    it('should send the fields by the type of the project field and the tags', async () => {
-      fetchMock.mockResolvedValueOnce(answer(PROJECTS)).mockResolvedValueOnce(answer({ idReadable: 'SHOP-13' }));
+    it('should send the fields by their type in YouTrack and the tags', async () => {
+      fetchMock.mockImplementation(tracker);
 
       const id = await subjectUnderTest.createIssue({
         project: 'SHOP',
@@ -130,7 +150,7 @@ describe('YouTrackClient (unit)', () => {
         fields: { Fingerprint: 'a1b2', Stage: 'Backlog' },
         tagIds: ['6-1', '6-2']
       });
-      const [url, init] = call(1);
+      const [url, init] = call(2);
 
       expect(id).toBe('SHOP-13');
       expect(url).toBe('https://tracker.example/api/issues?fields=idReadable');
@@ -146,10 +166,18 @@ describe('YouTrackClient (unit)', () => {
       });
     });
 
+    it('should read the fields from the list of YouTrack, which a member of a team may read', async () => {
+      fetchMock.mockImplementation(tracker);
+
+      expect((await subjectUnderTest.findProject('SHOP')).fieldTypes.get('Stage')).toBe('state[1]');
+      expect(fetchMock.mock.calls.map(([input]) => urlOf(input).split('?')[0])).toEqual([
+        'https://tracker.example/api/admin/projects',
+        'https://tracker.example/api/admin/customFieldSettings/customFields'
+      ]);
+    });
+
     it('should look the project up only once', async () => {
-      fetchMock.mockImplementation(input =>
-        Promise.resolve(urlOf(input).includes('/admin/projects') ? answer(PROJECTS) : answer({ idReadable: 'SHOP-1' }))
-      );
+      fetchMock.mockImplementation(tracker);
 
       await subjectUnderTest.createIssue({ project: 'SHOP', summary: 's', description: 'd', fields: {}, tagIds: [] });
       await subjectUnderTest.createIssue({ project: 'SHOP', summary: 's', description: 'd', fields: {}, tagIds: [] });
@@ -157,20 +185,20 @@ describe('YouTrackClient (unit)', () => {
       expect(fetchMock.mock.calls.filter(([input]) => urlOf(input).includes('/admin/projects'))).toHaveLength(1);
     });
 
-    it('should refuse a field the project lacks or the watcher cannot set', async () => {
-      fetchMock.mockResolvedValue(answer(PROJECTS));
+    it('should refuse a field YouTrack lacks or the watcher cannot set', async () => {
+      fetchMock.mockImplementation(tracker);
 
       await expect(
         subjectUnderTest.createIssue({ project: 'SHOP', summary: 's', description: 'd', fields: { Owners: 'x' }, tagIds: [] })
-      ).rejects.toThrow('The field Owners of SHOP is missing or of a type the watcher cannot set (user[*])');
+      ).rejects.toThrow('The field Owners is missing in YouTrack or of a type the watcher cannot set (user[*])');
     });
 
     it('should refuse a project the token does not see, and look it up again next time', async () => {
-      fetchMock.mockResolvedValue(answer(PROJECTS));
+      fetchMock.mockImplementation(tracker);
 
       await expect(subjectUnderTest.findProject('NOPE')).rejects.toThrow('The token sees no YouTrack project NOPE');
       await expect(subjectUnderTest.findProject('NOPE')).rejects.toThrow();
-      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(fetchMock.mock.calls.filter(([input]) => urlOf(input).includes('/admin/projects'))).toHaveLength(2);
     });
   });
 

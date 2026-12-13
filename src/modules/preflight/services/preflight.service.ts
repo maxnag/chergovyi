@@ -152,7 +152,8 @@ export class PreflightService {
   }
 
   /**
-   * The project of a target exists and has the fingerprint field as a string and the stage field
+   * The project of a target exists, and YouTrack has the fingerprint field as a string and the stage field; whether
+   * they are attached to the project only YouTrack can tell, when it opens a ticket
    *
    * @param {ITarget} target
    *
@@ -166,11 +167,11 @@ export class PreflightService {
       const problems: string[] = [];
 
       if (fieldTypes.get(fingerprintField) !== 'string') {
-        problems.push(`${target.name}: the field ${fingerprintField} of ${project} is missing or not a string field`);
+        problems.push(`${target.name}: the field ${fingerprintField} is missing in YouTrack or not a string field`);
       }
 
       if (!fieldTypes.has(stage.field)) {
-        problems.push(`${target.name}: the field ${stage.field} of ${project} is missing`);
+        problems.push(`${target.name}: the field ${stage.field} is missing in YouTrack`);
       }
 
       return problems;

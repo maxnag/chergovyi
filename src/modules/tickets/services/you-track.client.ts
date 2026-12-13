@@ -12,15 +12,16 @@ import type { IProjectInfo } from '../interfaces/project-info.interface.js';
 const tagsSchema = z.array(z.looseObject({ id: z.string(), name: z.string() }));
 
 /**
- * Projects with their custom fields, as YouTrack sends them
+ * Projects the token sees, as YouTrack sends them
  */
-const projectsSchema = z.array(
-  z.looseObject({
-    id: z.string(),
-    shortName: z.string(),
-    customFields: z.array(z.looseObject({ field: z.looseObject({ name: z.string(), fieldType: z.looseObject({ id: z.string() }) }) }))
-  })
-);
+const projectsSchema = z.array(z.looseObject({ id: z.string(), shortName: z.string() }));
+
+/**
+ * Custom fields of the whole YouTrack with their types, as it sends them. The type of a field is the same in every
+ * project, and a member of a project team may read this list, while the fields of a project are shown to its
+ * administrators only
+ */
+const customFieldsSchema = z.array(z.looseObject({ name: z.string(), fieldType: z.looseObject({ id: z.string() }) }));
 
 /**
  * Issues found by a search, as YouTrack sends them
@@ -98,7 +99,7 @@ export class YouTrackClient {
       const $type = fieldType ? ISSUE_FIELD_TYPES[fieldType] : undefined;
 
       if (!$type) {
-        throw new Error(`The field ${name} of ${issue.project} is missing or of a type the watcher cannot set (${fieldType ?? 'none'})`);
+        throw new Error(`The field ${name} is missing in YouTrack or of a type the watcher cannot set (${fieldType ?? 'none'})`);
       }
 
       return { name, $type, value: fieldType === 'string' ? value : { name: value } };
@@ -191,15 +192,19 @@ export class YouTrackClient {
    * @returns {Promise<IProjectInfo>}
    */
   private async lookUpProject(shortName: string): Promise<IProjectInfo> {
-    const fields = 'id,shortName,customFields(field(name,fieldType(id)))';
-    const projects = projectsSchema.parse(await this.request(`/api/admin/projects?fields=${fields}&$top=1000`, { method: 'GET' }));
+    const [projects, fields] = await Promise.all([
+      this.request('/api/admin/projects?fields=id,shortName&$top=1000', { method: 'GET' }).then(body => projectsSchema.parse(body)),
+      this.request('/api/admin/customFieldSettings/customFields?fields=name,fieldType(id)&$top=1000', { method: 'GET' }).then(body =>
+        customFieldsSchema.parse(body)
+      )
+    ]);
     const project = projects.find(candidate => candidate.shortName === shortName);
 
     if (!project) {
       throw new Error(`The token sees no YouTrack project ${shortName}`);
     }
 
-    return { id: project.id, fieldTypes: new Map(project.customFields.map(({ field }) => [field.name, field.fieldType.id])) };
+    return { id: project.id, fieldTypes: new Map(fields.map(field => [field.name, field.fieldType.id])) };
   }
 
   /**
