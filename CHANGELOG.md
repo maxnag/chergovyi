@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.0](https://github.com/maxnag/chergovyi/compare/v0.3.1...v0.4.0) (2026-12-13)
+
+
+### Features
+
+* **fix:** fix code_bug incidents in a worktree up to a local commit ([#13](https://github.com/maxnag/chergovyi/issues/13)) ([de800c5](https://github.com/maxnag/chergovyi/commit/de800c50a01f55aacc839e56a5fb5efb753e5faf))
+
 ## [0.3.1](https://github.com/maxnag/chergovyi/compare/v0.3.0...v0.3.1) (2026-12-13)
 
 
