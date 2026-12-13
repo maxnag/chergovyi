@@ -13,7 +13,7 @@ pnpm install
 pnpm build                 # tsc, then the prompt files into dist/
 pnpm start                 # build, then the watcher in the foreground (.env)
 pnpm dev                   # build, then the watcher with node --watch
-pnpm watch:start | watch:stop | watch:status   # the watcher as a launchd service on a Mac, always NODE_ENV=production
+pnpm watch:start | watch:stop | watch:status   # build, then the watcher as a launchd service on a Mac (NODE_ENV=production)
 pnpm telegram:chat-id      # after /start in the bot: print the chat id for TELEGRAM_CHAT_ID
 pnpm lint:fix && pnpm prettier:fix
 pnpm typecheck
@@ -42,7 +42,11 @@ src/cli/                       commands
 agent-home/                    profile of the agent (CLAUDE_CONFIG_DIR): rules, permissions, guard hook
 config/                        mcp.agent.json, targets.example.json; real targets in targets.local.json
 scripts/                       launchd wrapper, copy of the prompt files
+test/                          fixtures, test helpers and the spec of the guard hook
 ```
+
+Specs (`*.spec.ts`) stand next to their source. External calls (`fetch`, `runCommand`, grammY) are mocked, state files
+live in a temporary folder, the prompt of the sorting agent is guarded by a snapshot.
 
 ## Always
 

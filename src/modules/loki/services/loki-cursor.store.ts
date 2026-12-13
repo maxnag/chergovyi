@@ -39,11 +39,11 @@ type ICursors = z.infer<typeof cursorsSchema>;
 @Injectable()
 export class LokiCursorStore {
   /**
-   * Cursors once loaded
+   * Cursors, loading or loaded: one load shared by every call, so targets read at the same time share one record
    *
-   * @var {ICursors | undefined}
+   * @var {Promise<ICursors> | undefined}
    */
-  private cursors: ICursors | undefined;
+  private cursors: Promise<ICursors> | undefined;
 
   /**
    * @param {ConfigService<IEnv, true>} configService
@@ -95,7 +95,12 @@ export class LokiCursorStore {
    * @returns {Promise<ICursors>}
    */
   private async load(): Promise<ICursors> {
-    this.cursors ??= await readJSONFile(this.path(), cursorsSchema, {});
+    if (!this.cursors) {
+      this.cursors = readJSONFile(this.path(), cursorsSchema, {});
+      this.cursors.catch(() => {
+        this.cursors = undefined;
+      });
+    }
 
     return this.cursors;
   }
