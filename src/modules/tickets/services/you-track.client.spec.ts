@@ -224,6 +224,69 @@ describe('YouTrackClient (unit)', () => {
     });
   });
 
+  describe('updateStage', () => {
+    it('should set the field of the ticket by its type in the project', async () => {
+      fetchMock.mockImplementation(tracker);
+
+      await subjectUnderTest.updateStage('SHOP', 'SHOP-12', 'Stage', 'Develop');
+
+      const update = fetchMock.mock.calls
+        .map(([input, init]) => [urlOf(input), init ?? {}] as const)
+        .find(([url]) => url.includes('/api/issues/'));
+
+      expect(update?.[0]).toBe('https://tracker.example/api/issues/SHOP-12?fields=id');
+      expect(update?.[1].method).toBe('POST');
+      expect(bodyOf(update?.[1] ?? {})).toEqual({
+        customFields: [{ name: 'Stage', $type: 'StateIssueCustomField', value: { name: 'Develop' } }]
+      });
+    });
+
+    it('should refuse a field the project lacks', async () => {
+      fetchMock.mockImplementation(tracker);
+
+      await expect(subjectUnderTest.updateStage('SHOP', 'SHOP-12', 'Phase', 'Develop')).rejects.toThrow(
+        'The field Phase is missing in YouTrack or of a type the watcher cannot set (none)'
+      );
+    });
+  });
+
+  describe('addTag', () => {
+    it('should add the tag by its id', async () => {
+      fetchMock.mockResolvedValue(answer({ id: '6-4' }));
+
+      await subjectUnderTest.addTag('SHOP-12', '6-4');
+
+      const [url, init] = call(0);
+
+      expect(url).toBe('https://tracker.example/api/issues/SHOP-12/tags?fields=id');
+      expect(init.method).toBe('POST');
+      expect(bodyOf(init)).toEqual({ id: '6-4' });
+    });
+  });
+
+  describe('findFieldValues', () => {
+    it('should give the values of the field from the bundles of its projects', async () => {
+      fetchMock.mockResolvedValue(
+        answer([
+          {
+            name: 'Stage',
+            instances: [{ bundle: { values: [{ name: 'Backlog' }, { name: 'Develop' }] } }, { bundle: { values: [{ name: 'Review' }] } }]
+          },
+          { name: 'Priority', instances: [{ bundle: { values: [{ name: 'Major' }] } }] }
+        ])
+      );
+
+      expect(await subjectUnderTest.findFieldValues('Stage')).toEqual(new Set(['Backlog', 'Develop', 'Review']));
+      expect(call(0)[0]).toContain('/api/admin/customFieldSettings/customFields?fields=');
+    });
+
+    it('should give nothing when the token sees no values', async () => {
+      fetchMock.mockResolvedValue(answer([{ name: 'Stage' }, { name: 'Other', instances: [{ bundle: null }] }]));
+
+      expect(await subjectUnderTest.findFieldValues('Stage')).toEqual(new Set());
+    });
+  });
+
   describe('findTagIds', () => {
     it('should give the ids of the tags', async () => {
       fetchMock.mockResolvedValue(

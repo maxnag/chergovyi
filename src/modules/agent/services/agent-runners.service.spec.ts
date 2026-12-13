@@ -36,7 +36,7 @@ describe('AgentRunnersService (unit)', () => {
   beforeEach(async () => {
     runner = createMock<IAgentRunner>({ name: AgentRunnerNameEnum.CLAUDE_CODE });
     runner.validate.mockResolvedValue([]);
-    await build([runner], { TRIAGE_RUNNER: 'claude-code' });
+    await build([runner], { TRIAGE_RUNNER: 'claude-code', PLAN_RUNNER: 'claude-code', FIX_RUNNER: 'claude-code' });
   });
 
   afterEach(async () => {
@@ -54,7 +54,7 @@ describe('AgentRunnersService (unit)', () => {
 
     it('should refuse a task set to a runner that does not exist', async () => {
       await moduleFixture.close();
-      await build([], { TRIAGE_RUNNER: 'claude-code' });
+      await build([], { TRIAGE_RUNNER: 'claude-code', PLAN_RUNNER: 'claude-code', FIX_RUNNER: 'claude-code' });
 
       expect(() => subjectUnderTest.forTask(AgentTaskEnum.TRIAGE)).toThrow('No agent runner claude-code for the task triage');
     });
@@ -74,7 +74,7 @@ describe('AgentRunnersService (unit)', () => {
 
     it('should report a chosen runner that does not exist', async () => {
       await moduleFixture.close();
-      await build([], { TRIAGE_RUNNER: 'claude-code' });
+      await build([], { TRIAGE_RUNNER: 'claude-code', PLAN_RUNNER: 'claude-code', FIX_RUNNER: 'claude-code' });
 
       expect(await subjectUnderTest.validateAll()).toEqual(['no agent runner claude-code']);
     });
@@ -83,7 +83,7 @@ describe('AgentRunnersService (unit)', () => {
       const unused = createMock<IAgentRunner>({ name: 'other' as AgentRunnerNameEnum });
 
       await moduleFixture.close();
-      await build([runner, unused], { TRIAGE_RUNNER: 'claude-code' });
+      await build([runner, unused], { TRIAGE_RUNNER: 'claude-code', PLAN_RUNNER: 'claude-code', FIX_RUNNER: 'claude-code' });
       await subjectUnderTest.validateAll();
 
       expect(unused.validate).not.toHaveBeenCalled();

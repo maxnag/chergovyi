@@ -2,9 +2,10 @@
 
 Chergovyi (Ukrainian «черговий», on duty) is an on-call agent. A watcher (NestJS, no HTTP server) reads the error
 lines of the projects it looks after from their Loki, checks their health, groups errors by fingerprint into a
-journal, and has Claude Code sort each new incident headless. The agent only reads and answers by a JSON Schema; the
-watcher checks the answer, opens a YouTrack ticket for a defect or an unclear case, and tells the owner through its
-own Telegram bot.
+journal, and has Claude Code sort each new incident headless. The agent answers by a JSON Schema; the watcher checks
+the answer, opens a YouTrack ticket for a defect or an unclear case, and tells the owner through its own Telegram bot.
+For a target with a `fix` block, a `code_bug` with a ticket is then fixed in a worktree of its own: a plan, a change,
+the checks of the target, a commit on a local branch for the owner's review.
 
 ## Commands
 
@@ -31,14 +32,16 @@ src/modules/targets/           targets file; addresses from a URL or a command o
 src/modules/loki/              query_range client and the cursor with its overlap
 src/modules/health/            health check and the tail of the log files
 src/modules/incidents/         fingerprint, masking, the journal state/incidents.json
-src/modules/limits/            pause file state/PAUSE, runs per hour
+src/modules/limits/            pause file state/PAUSE, sorting runs per hour, fixes per day
 src/modules/agent/             contract of a task and a runner; the runner of each task by its setting
 src/modules/agent/runners/     runners: claude-code (claude -p: own profile, one way to sign in, tools, limits, schema)
 src/modules/triage/            the sorting agent, its prompt and the check of its answer
+src/modules/fix/               fixes: worktree and commit, commands of the target, plan and fix agents, diff gate,
+                               documentation of libraries, the pipeline of one fix
 src/modules/tickets/           YouTrack REST: tickets, comments, tags and fields check; ticket text, inert Markdown
 src/modules/notify/            the watcher's Telegram bot, send only
 src/modules/preflight/         checks before the start
-src/modules/watcher/           the loop
+src/modules/watcher/           the loop; the scheduler of fixes, outside the passes
 src/cli/                       commands
 agent-home/                    profile of the agent (CLAUDE_CONFIG_DIR): rules, permissions, guard hook
 config/                        mcp.agent.json, targets.example.json; real targets in targets.local.json
@@ -55,11 +58,16 @@ live in a temporary folder, the prompt of the sorting agent is guarded by a snap
   setting in the environment, everything that depends on how a target runs in its settings.
 - The repository is public: no target, address, tag id, chat id or path of a machine in committed files; they live in
   `config/*.local.json` and `.env`.
-- An agent reads untrusted log text, so it gets no tool that writes or reaches another system: tickets, comments and
-  messages are made by the watcher from its checked answer. A task names what the agent may do by meaning
+- An agent reads untrusted text, so it gets no tool that reaches another system, and writes only with
+  `EDIT_WORKTREE`, only files inside its worktree that the task's `editablePaths` name: tickets, comments, messages
+  and commits are made by the watcher from its checked answer. A task names what the agent may do by meaning
   (`AgentAbilityEnum`), a runner turns it into its own tools; for Claude Code the list is in `ClaudeCodeRunner`, its
-  profile (`agent-home/settings.json`) denies the rest, and the guard hook refuses writes, reads outside the repository
-  of the target and MCP tools it was not granted.
+  profile (`agent-home/settings.json`) denies the rest, and the guard hook refuses writes outside the paths of the
+  task, reads outside the repository of the target and MCP tools it was not granted.
+- A fix never changes CI, dependencies, configuration, secrets or the owner's paths (`diff-gate.helper.ts`): the
+  watcher checks the changed files before the checks of the target run and again before the commit. Commands of a
+  target are argv from its settings, run by the watcher with only the machine variables (`safeEnvironment`); the
+  commit runs the target's hooks. Branches and worktrees of fixes are never deleted by the code.
 - A task never names its runner, tools or schema format: it asks `AgentRunnersService.forTask()`, and the runner checks
   the answer by the task's Zod schema. Every runner passes the shared suite `test/agent-runner.contract.ts`.
 - The agent gets one way to sign in (the subscription before an API key) and a short list of machine variables, never
@@ -69,4 +77,5 @@ live in a temporary folder, the prompt of the sorting agent is guarded by a snap
   turns auto memory off too.
 - Texts of a target's log are masked (`sanitize`) before they reach a prompt, a ticket or a message; text a model wrote
   is also made inert (`inertMarkdown`): no images, no HTML, no working links.
-- A new incident waits `GROUP_WINDOW_MS` before it is sorted; `state/PAUSE` stops every run of the agent.
+- A new incident waits `GROUP_WINDOW_MS` before it is sorted; `state/PAUSE` stops every run of the agent. Limits of a
+  run belong to its task: `AGENT_*` for sorting, `FIX_*` for the plan and the fix.

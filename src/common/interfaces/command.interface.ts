@@ -29,6 +29,13 @@ export interface ICommandRequest {
    * @var {NodeJS.ProcessEnv}
    */
   readonly env?: NodeJS.ProcessEnv;
+
+  /**
+   * Stops the program when aborted; the result then counts as killed
+   *
+   * @var {AbortSignal | undefined}
+   */
+  readonly signal?: AbortSignal;
 }
 
 /**
@@ -62,4 +69,11 @@ export interface ICommandResult {
    * @var {boolean}
    */
   readonly timedOut: boolean;
+
+  /**
+   * Whether the program was stopped by the abort signal of the request
+   *
+   * @var {boolean | undefined}
+   */
+  readonly aborted?: boolean;
 }

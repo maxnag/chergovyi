@@ -19,6 +19,24 @@ describe('envSchema', () => {
     });
   });
 
+  it('should fill the defaults of the plan and the fix', () => {
+    expect(envSchema.parse({})).toMatchObject({
+      PLAN_RUNNER: 'claude-code',
+      PLAN_MODEL: 'sonnet',
+      FIX_RUNNER: 'claude-code',
+      FIX_MODEL: 'sonnet',
+      FIX_MAX_TURNS: 60,
+      FIX_MAX_BUDGET_USD: 2,
+      FIX_TIMEOUT_MS: 1_200_000,
+      FIX_CHECK_TIMEOUT_MS: 600_000,
+      FIX_MAX_ATTEMPTS: 2,
+      FIX_RUNS_PER_DAY: 3,
+      FIX_MAX_OPEN: 3,
+      CHERGOVYI_WORKTREES_DIR: '~/.chergovyi/worktrees'
+    });
+    expect(envSchema.parse({ CONTEXT7_API_KEY: '' }).CONTEXT7_API_KEY).toBeUndefined();
+  });
+
   it('should treat an empty value as not set', () => {
     const env = envSchema.parse({
       POLL_INTERVAL_MS: '',
@@ -52,5 +70,7 @@ describe('envSchema', () => {
     expect(() => envSchema.parse({ NODE_ENV: 'staging' })).toThrow();
     expect(() => envSchema.parse({ YOUTRACK_URL: 'not an address' })).toThrow();
     expect(() => envSchema.parse({ TRIAGE_RUNNER: 'other' })).toThrow();
+    expect(() => envSchema.parse({ FIX_RUNNER: 'other' })).toThrow();
+    expect(() => envSchema.parse({ FIX_MAX_ATTEMPTS: '0' })).toThrow();
   });
 });
