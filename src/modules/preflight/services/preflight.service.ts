@@ -1,3 +1,4 @@
+import { constants } from 'node:fs';
 import { access } from 'node:fs/promises';
 import { dirname } from 'node:path';
 
@@ -178,8 +179,8 @@ export class PreflightService {
   }
 
   /**
-   * A target with `fix` has `origin`, and the folder of worktrees lies outside every git repository: Claude Code would
-   * read the instructions of a repository above the worktree
+   * A target with `fix` has `origin`, the folder of worktrees lies outside every git repository (Claude Code would
+   * read the instructions of a repository above the worktree), and its convention files can be read
    *
    * @param {ITarget} target
    *
@@ -211,7 +212,31 @@ export class PreflightService {
       problems.push('CHERGOVYI_WORKTREES_DIR lies inside a git repository: move it outside every repository');
     }
 
-    return problems;
+    return [...problems, ...(await this.validateConventionFiles(target))];
+  }
+
+  /**
+   * Every file of `fix.conventionFiles` can be read: a path with a typo would drop the owner's rules from the prompt
+   * without a word
+   *
+   * @param {ITarget} target A target with `fix`
+   *
+   * @returns {Promise<string[]>}
+   */
+  private async validateConventionFiles(target: ITarget): Promise<string[]> {
+    const unreadable = await Promise.all(
+      (target.fix?.conventionFiles ?? []).map(async path => {
+        try {
+          await access(path, constants.R_OK);
+
+          return undefined;
+        } catch {
+          return `${target.name}: fix.conventionFiles cannot read ${path}`;
+        }
+      })
+    );
+
+    return unreadable.filter((problem): problem is string => Boolean(problem));
   }
 
   /**

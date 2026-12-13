@@ -209,6 +209,30 @@ describe('PreflightService (unit)', () => {
       expect(youTrackClient.findFieldValues).toHaveBeenCalledWith('Stage');
     });
 
+    it('should start when every convention file can be read', async () => {
+      const target = fixTarget();
+
+      targetsService.findAll.mockResolvedValue([
+        { ...target, fix: { ...(target.fix as NonNullable<typeof target.fix>), conventionFiles: [`${process.cwd()}/package.json`] } }
+      ]);
+
+      expect(await subjectUnderTest.validateAll()).toHaveLength(1);
+    });
+
+    it('should refuse a convention file that cannot be read, naming each one', async () => {
+      const target = fixTarget();
+      const missing = '/nonexistent/conventions/code-style.md';
+
+      targetsService.findAll.mockResolvedValue([
+        {
+          ...target,
+          fix: { ...(target.fix as NonNullable<typeof target.fix>), conventionFiles: [`${process.cwd()}/package.json`, missing] }
+        }
+      ]);
+
+      await expect(subjectUnderTest.validateAll()).rejects.toThrow(`shop: fix.conventionFiles cannot read ${missing}`);
+    });
+
     it('should refuse a target without origin', async () => {
       answerGit(false, false);
 

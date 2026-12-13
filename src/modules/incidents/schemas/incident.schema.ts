@@ -10,6 +10,8 @@ import { VerdictEnum } from '../enums/verdict.enum.js';
 const fixSchema = z.object({
   status: z.enum(FixStatusEnum),
   attempts: z.number().int().nonnegative(),
+  /** Runs of the fix for this fingerprint, this one included; a record without it is the first run */
+  runs: z.number().int().positive().optional(),
   branch: z.string().optional(),
   worktree: z.string().optional(),
   commit: z.string().optional(),

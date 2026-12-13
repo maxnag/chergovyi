@@ -23,16 +23,15 @@ const SECRET_PLACEHOLDER = '[secret]';
 const PATH_PART = /^[a-z0-9]+(?:[-_.][a-z0-9]+)*$/;
 
 /**
- * A long run of token characters, unless it reads as a path: with `/`, without `+` and `=`, every part a lowercase
- * word. A random token mixes cases and almost never takes that shape; a path in camelCase stays masked, on the safe
- * side
+ * A long run of token characters, unless it reads as a path: with `/`, every part a lowercase word. A random token
+ * mixes cases and almost never takes that shape; a path in camelCase stays masked, on the safe side
  *
  * @param {string} match
  *
  * @returns {string}
  */
 function maskLongToken(match: string): string {
-  const isPath = match.includes('/') && !/[+=]/.test(match) && match.split('/').every(part => part === '' || PATH_PART.test(part));
+  const isPath = match.includes('/') && match.split('/').every(part => part === '' || PATH_PART.test(part));
 
   return isPath ? match : SECRET_PLACEHOLDER;
 }

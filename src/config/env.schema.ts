@@ -114,6 +114,9 @@ export const envSchema = z
     /** Runs of the fix agent for one incident before it is left for the owner */
     FIX_MAX_ATTEMPTS: positiveInt(2),
 
+    /** Runs of the whole fix for one fingerprint: the first, then the repeats after an interruption or a recurrence */
+    FIX_MAX_RUNS_PER_INCIDENT: positiveInt(2),
+
     /** Fixes started in a sliding day, all targets together */
     FIX_RUNS_PER_DAY: positiveInt(3),
 

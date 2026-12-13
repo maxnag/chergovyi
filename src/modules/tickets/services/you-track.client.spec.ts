@@ -264,6 +264,41 @@ describe('YouTrackClient (unit)', () => {
     });
   });
 
+  describe('removeTag', () => {
+    it('should remove the tag by its id and take an empty answer', async () => {
+      fetchMock.mockResolvedValue(new Response(null, { status: 200 }));
+
+      await expect(subjectUnderTest.removeTag('SHOP-12', '6-4')).resolves.toBeUndefined();
+
+      const [url, init] = call(0);
+
+      expect(url).toBe('https://tracker.example/api/issues/SHOP-12/tags/6-4');
+      expect(init.method).toBe('DELETE');
+    });
+
+    it('should take a ticket without the tag as done', async () => {
+      fetchMock.mockResolvedValue(answer({ error: 'Not Found' }, 404));
+
+      await expect(subjectUnderTest.removeTag('SHOP-12', '6-4')).resolves.toBeUndefined();
+    });
+
+    it('should throw on any other refusal', async () => {
+      fetchMock.mockResolvedValue(answer({ error: 'forbidden' }, 403));
+
+      await expect(subjectUnderTest.removeTag('SHOP-12', '6-4')).rejects.toThrow(
+        'YouTrack answered 403 to DELETE /api/issues/SHOP-12/tags/6-4'
+      );
+    });
+  });
+
+  describe('a missing entity outside removeTag', () => {
+    it('should stay an error', async () => {
+      fetchMock.mockResolvedValue(answer({ error: 'Not Found' }, 404));
+
+      await expect(subjectUnderTest.addTag('SHOP-12', '6-4')).rejects.toThrow('YouTrack answered 404');
+    });
+  });
+
   describe('findFieldValues', () => {
     it('should give the values of the field from the bundles of its projects', async () => {
       fetchMock.mockResolvedValue(
