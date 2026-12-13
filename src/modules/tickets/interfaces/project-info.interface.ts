@@ -10,7 +10,7 @@ export interface IProjectInfo {
   readonly id: string;
 
   /**
-   * Type of each custom field, `fieldType.id`, by name
+   * Type of each custom field of YouTrack, `fieldType.id`, by name
    *
    * @var {ReadonlyMap<string, string>}
    */
