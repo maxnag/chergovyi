@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.0](https://github.com/maxnag/chergovyi/compare/v0.2.2...v0.3.0) (2026-12-13)
+
+
+### Features
+
+* **agent:** choose the runner and the model of each agent task ([#9](https://github.com/maxnag/chergovyi/issues/9)) ([557062f](https://github.com/maxnag/chergovyi/commit/557062f186ae6bfa57783be34bcf4f9a6ac4d875))
+
 ## [0.2.2](https://github.com/maxnag/chergovyi/compare/v0.2.1...v0.2.2) (2026-12-13)
 
 
