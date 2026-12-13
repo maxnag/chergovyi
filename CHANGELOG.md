@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.2](https://github.com/maxnag/chergovyi/compare/v0.2.1...v0.2.2) (2026-12-13)
+
+
+### Bug Fixes
+
+* **agent:** pass a JSON Schema Claude Code accepts ([#7](https://github.com/maxnag/chergovyi/issues/7)) ([5e487cc](https://github.com/maxnag/chergovyi/commit/5e487cc70c73534a0a61b2703f4863734070a4af))
+
 ## [0.2.1](https://github.com/maxnag/chergovyi/compare/v0.2.0...v0.2.1) (2026-12-13)
 
 
