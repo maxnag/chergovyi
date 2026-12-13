@@ -64,7 +64,9 @@ describe('TriageAgent (unit)', () => {
 
     const configService = createMock<ConfigService>();
 
-    configService.get.mockImplementation(configByKey({ TRIAGE_MODEL: 'haiku' }));
+    configService.get.mockImplementation(
+      configByKey({ TRIAGE_MODEL: 'haiku', AGENT_MAX_TURNS: 30, AGENT_MAX_BUDGET_USD: 0.5, AGENT_TIMEOUT_MS: 600_000 })
+    );
     moduleFixture = await Test.createTestingModule({
       providers: [
         TriageAgent,
@@ -95,8 +97,10 @@ describe('TriageAgent (unit)', () => {
       cwd: repository,
       model: 'haiku',
       abilities: ['read_repository', 'read_git_history', 'read_logs'],
-      logsURL: 'http://127.0.0.1:3100'
+      logsURL: 'http://127.0.0.1:3100',
+      limits: { maxTurns: 30, maxBudgetUSD: 0.5, timeoutMs: 600_000 }
     });
+    expect(task?.editablePaths).toBeUndefined();
     expect(task?.answerSchema).toBe(triageAnswerSchema);
   });
 

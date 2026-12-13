@@ -30,6 +30,32 @@ export interface IAgentTargetTools {
 }
 
 /**
+ * Limits of one run of a task
+ */
+export interface IAgentTaskLimits {
+  /**
+   * Turns of the model before the run stops
+   *
+   * @var {number}
+   */
+  readonly maxTurns: number;
+
+  /**
+   * Spending before the run stops, in US dollars
+   *
+   * @var {number}
+   */
+  readonly maxBudgetUSD: number;
+
+  /**
+   * Milliseconds before the run is killed
+   *
+   * @var {number}
+   */
+  readonly timeoutMs: number;
+}
+
+/**
  * What a task needs, without a word about who does it
  *
  * @template T Type of the answer
@@ -50,11 +76,25 @@ export interface IAgentTask<T> {
   readonly prompt: string;
 
   /**
-   * Working folder: the repository of the target
+   * Working folder: the repository of the target, or the worktree of a fix
    *
    * @var {string}
    */
   readonly cwd: string;
+
+  /**
+   * Limits of the run
+   *
+   * @var {IAgentTaskLimits}
+   */
+  readonly limits: IAgentTaskLimits;
+
+  /**
+   * Glob patterns of the files `EDIT_WORKTREE` may change, relative to `cwd`; without them nothing is written
+   *
+   * @var {ReadonlyArray<string> | undefined}
+   */
+  readonly editablePaths?: readonly string[];
 
   /**
    * What the agent may do; nothing else is granted
@@ -85,9 +125,16 @@ export interface IAgentTask<T> {
   readonly targetTools: IAgentTargetTools;
 
   /**
-   * Address of the target's logs, for `READ_LOGS`
+   * Address of the target's logs; only `READ_LOGS` needs it
    *
-   * @var {string}
+   * @var {string | undefined}
    */
-  readonly logsURL: string;
+  readonly logsURL?: string;
+
+  /**
+   * Stops the run when aborted: the watcher is shutting down
+   *
+   * @var {AbortSignal | undefined}
+   */
+  readonly signal?: AbortSignal;
 }

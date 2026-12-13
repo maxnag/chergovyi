@@ -71,6 +71,11 @@ export class TriageAgent {
       task: AgentTaskEnum.TRIAGE,
       prompt,
       cwd: target.repositoryPath,
+      limits: {
+        maxTurns: this.configService.get('AGENT_MAX_TURNS', { infer: true }),
+        maxBudgetUSD: this.configService.get('AGENT_MAX_BUDGET_USD', { infer: true }),
+        timeoutMs: this.configService.get('AGENT_TIMEOUT_MS', { infer: true })
+      },
       abilities: ABILITIES,
       answerSchema: triageAnswerSchema,
       model: this.configService.get('TRIAGE_MODEL', { infer: true }),

@@ -50,6 +50,13 @@ interface IAgentRunnerHarness {
   keptState(): string[];
 
   /**
+   * Paths the last run may write, as the runner passes them to its guard; empty when nothing is written
+   *
+   * @returns {string[]}
+   */
+  writablePaths(): string[];
+
+  /**
    * Pattern of the runner's tools that write or reach another system
    *
    * @var {RegExp}
@@ -70,17 +77,29 @@ interface IAgentRunnerHarness {
 const answerSchema = z.object({ verdict: z.enum(['external', 'code_bug']) }).strict();
 
 /**
+ * Abilities that only read
+ *
+ * @type {readonly AgentAbilityEnum[]}
+ */
+const READ_ABILITIES: readonly AgentAbilityEnum[] = Object.values(AgentAbilityEnum).filter(
+  ability => ability !== AgentAbilityEnum.EDIT_WORKTREE
+);
+
+/**
  * A fictional task without tools of the target
  *
  * @param {readonly AgentAbilityEnum[]} abilities
+ * @param {readonly string[]} editablePaths
  *
  * @returns {IAgentTask<z.infer<typeof answerSchema>>}
  */
-function task(abilities: readonly AgentAbilityEnum[]): IAgentTask<z.infer<typeof answerSchema>> {
+function task(abilities: readonly AgentAbilityEnum[], editablePaths?: readonly string[]): IAgentTask<z.infer<typeof answerSchema>> {
   return {
     task: AgentTaskEnum.TRIAGE,
     prompt: 'Sort it',
     cwd: '/srv/shop',
+    limits: { maxTurns: 5, maxBudgetUSD: 0.1, timeoutMs: 60_000 },
+    editablePaths,
     abilities,
     answerSchema,
     model: 'haiku',
@@ -91,8 +110,8 @@ function task(abilities: readonly AgentAbilityEnum[]): IAgentTask<z.infer<typeof
 
 /**
  * The rules every runner keeps, whatever model is behind it: only the tools of the abilities, nothing that acts for a
- * read ability, an answer checked by the schema of the task, one way to sign in, none of the watcher's tokens and
- * nothing kept between runs
+ * read ability, writes only with `EDIT_WORKTREE` and only to the paths of the task, an answer checked by the schema
+ * of the task, one way to sign in, none of the watcher's tokens and nothing kept between runs
  *
  * @param {string} name
  * @param {IAgentRunnerHarness} harness
@@ -105,14 +124,34 @@ export function describeAgentRunnerContract(name: string, harness: IAgentRunnerH
       vi.unstubAllEnvs();
     });
 
-    it.each(Object.values(AgentAbilityEnum))('should give no tool that acts for the ability %s', async ability => {
+    it.each(READ_ABILITIES)('should give no tool that acts for the read ability %s', async ability => {
       const runner = await harness.build(harness.signIn);
 
       harness.answer({ verdict: 'external' });
-      await runner.run(task([ability]));
+      await runner.run(task([ability], ['src/**']));
 
       expect(harness.grantedTools().length).toBeGreaterThan(0);
       expect(harness.grantedTools().filter(tool => harness.actingTools.test(tool))).toEqual([]);
+      expect(harness.writablePaths()).toEqual([]);
+    });
+
+    it('should write only with edit_worktree, only to the paths of the task', async () => {
+      const runner = await harness.build(harness.signIn);
+
+      harness.answer({ verdict: 'external' });
+      await runner.run(task(['read_repository', 'edit_worktree'] as AgentAbilityEnum[], ['src/**', '!src/migrations/**']));
+
+      expect(harness.grantedTools().some(tool => harness.actingTools.test(tool))).toBe(true);
+      expect(harness.writablePaths()).toEqual(['src/**', '!src/migrations/**']);
+    });
+
+    it('should write nothing with edit_worktree but no paths', async () => {
+      const runner = await harness.build(harness.signIn);
+
+      harness.answer({ verdict: 'external' });
+      await runner.run(task(['read_repository', 'edit_worktree'] as AgentAbilityEnum[]));
+
+      expect(harness.writablePaths()).toEqual([]);
     });
 
     it('should give the answer that passes the schema of the task', async () => {

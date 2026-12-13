@@ -19,6 +19,13 @@ export interface IAgentRunResult<T> {
   readonly problem?: string;
 
   /**
+   * Whether the run was stopped by the signal of the task
+   *
+   * @var {boolean | undefined}
+   */
+  readonly aborted?: boolean;
+
+  /**
    * Cost the runner reported, in US dollars
    *
    * @var {number | undefined}

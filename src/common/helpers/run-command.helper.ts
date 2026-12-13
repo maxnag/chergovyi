@@ -29,9 +29,18 @@ export async function runCommand(request: ICommandRequest): Promise<ICommandResu
     execFile(
       program,
       args,
-      { cwd: request.cwd, env: request.env ?? process.env, timeout: request.timeoutMs, maxBuffer: MAX_OUTPUT_BYTES, encoding: 'utf8' },
+      {
+        cwd: request.cwd,
+        env: request.env ?? process.env,
+        timeout: request.timeoutMs,
+        maxBuffer: MAX_OUTPUT_BYTES,
+        encoding: 'utf8',
+        signal: request.signal
+      },
       (error, stdout, stderr) => {
-        if (error && typeof error.code === 'string') {
+        const aborted = Boolean(request.signal?.aborted);
+
+        if (error && typeof error.code === 'string' && !aborted) {
           rejectPromise(new Error(`${program} could not start: ${error.message}`, { cause: error }));
 
           return;
@@ -47,7 +56,8 @@ export async function runCommand(request: ICommandRequest): Promise<ICommandResu
           code,
           stdout,
           stderr,
-          timedOut: Boolean(error?.killed)
+          timedOut: Boolean(error?.killed) && !aborted,
+          aborted
         });
       }
     );

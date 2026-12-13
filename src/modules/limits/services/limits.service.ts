@@ -8,13 +8,21 @@ import { z } from 'zod';
 import { readJSONFile, writeJSONFile } from '../../../common/helpers/json-file.helper.js';
 import { resolveSettingPath } from '../../../common/helpers/path.helper.js';
 import type { IEnv } from '../../../config/env.schema.js';
+import { RunKindEnum } from '../enums/run-kind.enum.js';
 
 /**
- * 1 hour — the sliding window of the run limit
+ * Sliding window, file and setting of the limit of each kind of run: sorting per hour, fixes per day
  *
- * @type {number}
+ * @type {Readonly<Record<RunKindEnum, { windowMs: number, file: string, setting: 'AGENT_RUNS_PER_HOUR' | 'FIX_RUNS_PER_DAY' }>>}
  */
-const HOUR_MS = 3_600_000;
+const RUN_LIMITS: Readonly<
+  Record<RunKindEnum, { readonly windowMs: number; readonly file: string; readonly setting: 'AGENT_RUNS_PER_HOUR' | 'FIX_RUNS_PER_DAY' }>
+> = {
+  /** 1 hour */
+  [RunKindEnum.TRIAGE]: { windowMs: 3_600_000, file: 'agent-runs.json', setting: 'AGENT_RUNS_PER_HOUR' },
+  /** 1 day */
+  [RunKindEnum.FIX]: { windowMs: 86_400_000, file: 'fix-runs.json', setting: 'FIX_RUNS_PER_DAY' }
+};
 
 /**
  * Name of the file that stops every run of the agent while it exists
@@ -29,7 +37,7 @@ const PAUSE_FILE = 'PAUSE';
 const runsSchema = z.object({ startedAtMs: z.array(z.number().int().nonnegative()) });
 
 /**
- * Brakes on the agent: the pause file and the number of runs in a sliding hour, kept across restarts
+ * Brakes on the agent: the pause file and the number of runs of each kind in its sliding window, kept across restarts
  */
 @Injectable()
 export class LimitsService {
@@ -54,18 +62,20 @@ export class LimitsService {
   }
 
   /**
-   * Take one run of the agent if the hour still has one
+   * Take one run of a kind if its window still has one
    *
+   * @param {RunKindEnum} kind
    * @param {number} nowMs
    *
    * @returns {Promise<boolean>} Whether the run may start
    */
-  async acquireRun(nowMs: number): Promise<boolean> {
-    const path = join(this.stateDir(), 'agent-runs.json');
+  async acquireRun(kind: RunKindEnum, nowMs: number): Promise<boolean> {
+    const limit = RUN_LIMITS[kind];
+    const path = join(this.stateDir(), limit.file);
     const runs = await readJSONFile(path, runsSchema, { startedAtMs: [] });
-    const recent = runs.startedAtMs.filter(startedAtMs => nowMs - startedAtMs < HOUR_MS);
+    const recent = runs.startedAtMs.filter(startedAtMs => nowMs - startedAtMs < limit.windowMs);
 
-    if (recent.length >= this.configService.get('AGENT_RUNS_PER_HOUR', { infer: true })) {
+    if (recent.length >= this.configService.get(limit.setting, { infer: true })) {
       return false;
     }
 

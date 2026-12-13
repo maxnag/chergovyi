@@ -1,5 +1,6 @@
 import { Module } from '@nestjs/common';
 
+import { FixModule } from '../fix/fix.module.js';
 import { HealthModule } from '../health/health.module.js';
 import { IncidentsModule } from '../incidents/incidents.module.js';
 import { LimitsModule } from '../limits/limits.module.js';
@@ -9,6 +10,7 @@ import { PreflightModule } from '../preflight/preflight.module.js';
 import { TargetsModule } from '../targets/targets.module.js';
 import { TicketsModule } from '../tickets/tickets.module.js';
 import { TriageModule } from '../triage/triage.module.js';
+import { FixScheduler } from './services/fix.scheduler.js';
 import { WatcherOrchestrator } from './services/watcher.orchestrator.js';
 
 /**
@@ -24,8 +26,9 @@ import { WatcherOrchestrator } from './services/watcher.orchestrator.js';
     LimitsModule,
     TriageModule,
     TicketsModule,
-    NotifyModule
+    NotifyModule,
+    FixModule
   ],
-  providers: [WatcherOrchestrator]
+  providers: [WatcherOrchestrator, FixScheduler]
 })
 export class WatcherModule {}

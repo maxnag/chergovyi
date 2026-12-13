@@ -7,8 +7,6 @@
       "Read(~/.ssh/**)",
       "Read(~/.aws/**)",
       "Read(~/.config/**)",
-      "Edit",
-      "Write",
       "NotebookEdit",
       "WebFetch",
       "WebSearch",

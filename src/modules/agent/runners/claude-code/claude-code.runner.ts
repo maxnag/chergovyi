@@ -6,6 +6,7 @@ import { z } from 'zod';
 
 import { REPOSITORY_ROOT } from '../../../../common/constants/paths.constants.js';
 import { runCommand } from '../../../../common/helpers/run-command.helper.js';
+import { safeEnvironment } from '../../../../common/helpers/safe-env.helper.js';
 import { withoutTrailingSlash } from '../../../../common/helpers/url.helper.js';
 import type { IEnv } from '../../../../config/env.schema.js';
 import { AgentAbilityEnum } from '../../enums/agent-ability.enum.js';
@@ -31,24 +32,31 @@ const AGENT_HOME = join(REPOSITORY_ROOT, 'agent-home');
 const AGENT_MCP_CONFIG = join(REPOSITORY_ROOT, 'config', 'mcp.agent.json');
 
 /**
- * Tools of Claude Code each ability gives. None writes, none reaches another system
+ * Tools of Claude Code each ability gives. Only `EDIT_WORKTREE` writes, and the guard hook keeps it inside the
+ * editable paths of the task; none reaches another system
  *
  * @type {Readonly<Record<AgentAbilityEnum, readonly string[]>>}
  */
 const ABILITY_TOOLS: Readonly<Record<AgentAbilityEnum, readonly string[]>> = {
   [AgentAbilityEnum.READ_REPOSITORY]: ['Read', 'Glob', 'Grep'],
   [AgentAbilityEnum.READ_GIT_HISTORY]: ['Bash(git log *)', 'Bash(git show *)', 'Bash(git blame *)'],
-  [AgentAbilityEnum.READ_LOGS]: ['mcp__loki__*']
+  [AgentAbilityEnum.READ_LOGS]: ['mcp__loki__*'],
+  [AgentAbilityEnum.EDIT_WORKTREE]: ['Edit', 'Write']
 };
 
 /**
- * Tools a run never gets, whatever a target allows
+ * Tools that write files: taken away from every task without `EDIT_WORKTREE`
  *
  * @type {readonly string[]}
  */
-const DISALLOWED_TOOLS: readonly string[] = [
-  'Edit',
-  'Write',
+const WRITING_TOOLS: readonly string[] = ['Edit', 'Write', 'MultiEdit'];
+
+/**
+ * Tools a run never gets, whatever a task or a target allows
+ *
+ * @type {readonly string[]}
+ */
+const ALWAYS_DISALLOWED_TOOLS: readonly string[] = [
   'NotebookEdit',
   'WebFetch',
   'WebSearch',
@@ -81,32 +89,6 @@ const LOOPBACK_HOSTS: readonly string[] = ['127.0.0.1', 'localhost', '[::1]'];
 const SIGN_IN_VARIABLES: readonly (readonly [SignInMethodEnum, keyof IEnv])[] = [
   [SignInMethodEnum.SUBSCRIPTION, 'CLAUDE_CODE_OAUTH_TOKEN'],
   [SignInMethodEnum.API_KEY, 'ANTHROPIC_API_KEY']
-];
-
-/**
- * Variables of the machine a run keeps: what Claude Code, git and Docker need to start. Nothing else of the shell
- * reaches the agent, so a token exported there stays out of its reach
- *
- * @type {readonly string[]}
- */
-const MACHINE_VARIABLES: readonly string[] = [
-  'PATH',
-  'HOME',
-  'USER',
-  'LOGNAME',
-  'SHELL',
-  'TMPDIR',
-  'LANG',
-  'LC_ALL',
-  'TERM',
-  'DOCKER_HOST',
-  'DOCKER_CONTEXT',
-  'DOCKER_CONFIG',
-  'HTTPS_PROXY',
-  'HTTP_PROXY',
-  'NO_PROXY',
-  'SSL_CERT_FILE',
-  'NODE_EXTRA_CA_CERTS'
 ];
 
 /**
@@ -147,11 +129,18 @@ interface IClaudeCodeRun {
    * @var {Readonly<Record<string, unknown>>}
    */
   readonly jsonSchema: Readonly<Record<string, unknown>>;
+
+  /**
+   * MCP configuration files: the agent's own when the task reads logs, then those of the target
+   *
+   * @var {readonly string[]}
+   */
+  readonly mcpConfigs: readonly string[];
 }
 
 /**
- * Runs a task with Claude Code headless: print mode, its own profile, only the tools of the task's abilities, a turn
- * and a budget limit, a JSON Schema for the answer and a timeout of the process
+ * Runs a task with Claude Code headless: print mode, its own profile, only the tools of the task's abilities, the
+ * turn, budget and time limits of the task, and a JSON Schema for the answer
  */
 @Injectable()
 export class ClaudeCodeRunner implements IAgentRunner {
@@ -225,13 +214,18 @@ export class ClaudeCodeRunner implements IAgentRunner {
     const result = await runCommand({
       argv: ['claude', ...this.argumentsOf(task, run)],
       cwd: task.cwd,
-      timeoutMs: this.configService.get('AGENT_TIMEOUT_MS', { infer: true }),
-      env: this.environment(task, run)
+      timeoutMs: task.limits.timeoutMs,
+      env: this.environment(task, run),
+      signal: task.signal
     });
     const durationMs = Date.now() - startedAtMs;
 
+    if (result.aborted) {
+      return { problem: 'the run was stopped: the watcher is shutting down', aborted: true, durationMs };
+    }
+
     if (result.timedOut) {
-      return { problem: 'the run passed AGENT_TIMEOUT_MS and was stopped', durationMs };
+      return { problem: `the run passed its time limit of ${task.limits.timeoutMs} ms and was stopped`, durationMs };
     }
 
     let output;
@@ -273,17 +267,23 @@ export class ClaudeCodeRunner implements IAgentRunner {
   }
 
   /**
-   * Tools and schema of a task in the terms of Claude Code: the tools of its abilities, then those the target opened
+   * Tools and schema of a task in the terms of Claude Code: the tools of its abilities, then those the target opened.
+   * The tools that write are taken away unless the task may edit; the agent's Loki server starts only for a task that
+   * reads logs
    *
    * @param {IAgentTask<T>} task
    *
    * @returns {IClaudeCodeRun}
    */
   private runOf<T>(task: IAgentTask<T>): IClaudeCodeRun {
+    const edits = task.abilities.includes(AgentAbilityEnum.EDIT_WORKTREE);
+    const readsLogs = task.abilities.includes(AgentAbilityEnum.READ_LOGS);
+
     return {
       allowedTools: [...task.abilities.flatMap(ability => ABILITY_TOOLS[ability]), ...task.targetTools.allowedTools],
-      disallowedTools: [...DISALLOWED_TOOLS, ...task.targetTools.disallowedTools],
-      jsonSchema: z.toJSONSchema(task.answerSchema, { target: JSON_SCHEMA_TARGET })
+      disallowedTools: [...(edits ? [] : WRITING_TOOLS), ...ALWAYS_DISALLOWED_TOOLS, ...task.targetTools.disallowedTools],
+      jsonSchema: z.toJSONSchema(task.answerSchema, { target: JSON_SCHEMA_TARGET }),
+      mcpConfigs: [...(readsLogs ? [AGENT_MCP_CONFIG] : []), ...task.targetTools.mcpConfigs]
     };
   }
 
@@ -323,19 +323,20 @@ export class ClaudeCodeRunner implements IAgentRunner {
       '--json-schema',
       JSON.stringify(run.jsonSchema),
       '--max-turns',
-      String(this.configService.get('AGENT_MAX_TURNS', { infer: true })),
+      String(task.limits.maxTurns),
       '--max-budget-usd',
-      String(this.configService.get('AGENT_MAX_BUDGET_USD', { infer: true })),
+      String(task.limits.maxBudgetUSD),
       '--permission-mode',
       'dontAsk',
       '--setting-sources',
       'user',
       '--no-session-persistence',
-      '--strict-mcp-config',
-      '--mcp-config',
-      AGENT_MCP_CONFIG,
-      ...task.targetTools.mcpConfigs
+      '--strict-mcp-config'
     ];
+
+    if (run.mcpConfigs.length > 0) {
+      args.push('--mcp-config', ...run.mcpConfigs);
+    }
 
     if (run.allowedTools.length > 0) {
       args.push('--allowedTools', ...run.allowedTools);
@@ -350,10 +351,10 @@ export class ClaudeCodeRunner implements IAgentRunner {
 
   /**
    * Environment of a run: only the variables of the machine it needs to start, then one way to sign in, the profile
-   * of the agent, the address of Loki for its MCP server, and for the guard hook the repository the agent may read and
-   * the MCP tools it may call. Auto memory and prompt history are off: a run starts from nothing and leaves nothing a
-   * line of a log could plant for the next one. `process.env` is read here on purpose: a child process needs `PATH`
-   * and `HOME`, which the configuration does not hold
+   * of the agent, the address of Loki for its MCP server when the task reads logs, and for the guard hook the
+   * repository the agent may read, the paths it may change (none when empty) and the MCP tools it may call. Auto
+   * memory and prompt history are off: a run starts from nothing and leaves nothing a line of a log could plant for
+   * the next one
    *
    * @param {IAgentTask<T>} task
    * @param {IClaudeCodeRun} run
@@ -361,9 +362,7 @@ export class ClaudeCodeRunner implements IAgentRunner {
    * @returns {NodeJS.ProcessEnv}
    */
   private environment<T>(task: IAgentTask<T>, run: IClaudeCodeRun): NodeJS.ProcessEnv {
-    const environment: NodeJS.ProcessEnv = Object.fromEntries(
-      MACHINE_VARIABLES.flatMap(name => (process.env[name] === undefined ? [] : [[name, process.env[name]]]))
-    );
+    const environment = safeEnvironment();
     const allowedMCP = run.allowedTools.filter(tool => tool.startsWith(MCP_PREFIX)).map(tool => tool.replace(/\*$/, ''));
 
     const [method] = this.findSignInMethods();
@@ -374,13 +373,19 @@ export class ClaudeCodeRunner implements IAgentRunner {
       environment[variable] = value;
     }
 
+    if (task.abilities.includes(AgentAbilityEnum.READ_LOGS) && task.logsURL) {
+      environment.CHERGOVYI_LOKI_URL = this.lokiURLForMCP(task.logsURL);
+    }
+
+    const editable = task.abilities.includes(AgentAbilityEnum.EDIT_WORKTREE) ? (task.editablePaths ?? []) : [];
+
     return {
       ...environment,
       CLAUDE_CONFIG_DIR: AGENT_HOME,
       CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1',
       CLAUDE_CODE_SKIP_PROMPT_HISTORY: '1',
-      CHERGOVYI_LOKI_URL: this.lokiURLForMCP(task.logsURL),
       CHERGOVYI_REPOSITORY: task.cwd,
+      CHERGOVYI_EDITABLE: editable.join(','),
       CHERGOVYI_ALLOWED_MCP: allowedMCP.join(',')
     };
   }

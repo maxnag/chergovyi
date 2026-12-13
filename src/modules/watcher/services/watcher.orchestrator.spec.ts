@@ -10,6 +10,7 @@ import { targetFixture } from '../../../../test/fixtures/target.fixture.js';
 import { triageResultFixture } from '../../../../test/fixtures/triage-result.fixture.js';
 import { configByKey } from '../../../../test/helpers/config.helper.js';
 import { temporaryFolder } from '../../../../test/helpers/temporary-folder.helper.js';
+import { WorktreeService } from '../../fix/services/worktree.service.js';
 import { HealthChecker } from '../../health/services/health.checker.js';
 import { VerdictEnum } from '../../incidents/enums/verdict.enum.js';
 import { IncidentsStore } from '../../incidents/services/incidents.store.js';
@@ -22,6 +23,7 @@ import { PreflightService } from '../../preflight/services/preflight.service.js'
 import { DiscoverService } from '../../targets/services/discover.service.js';
 import { YouTrackClient } from '../../tickets/services/you-track.client.js';
 import { TriageAgent } from '../../triage/services/triage.agent.js';
+import { FixScheduler } from './fix.scheduler.js';
 import { WatcherOrchestrator } from './watcher.orchestrator.js';
 
 /**
@@ -54,6 +56,8 @@ describe('WatcherOrchestrator (unit)', () => {
   let triageAgent: DeepMocked<TriageAgent>;
   let youTrackClient: DeepMocked<YouTrackClient>;
   let telegramNotifier: DeepMocked<TelegramNotifier>;
+  let fixScheduler: DeepMocked<FixScheduler>;
+  let worktreeService: DeepMocked<WorktreeService>;
   let incidentsStore: IncidentsStore;
 
   /**
@@ -103,6 +107,9 @@ describe('WatcherOrchestrator (unit)', () => {
     youTrackClient.linkOf.mockImplementation(id => `https://tracker.example/issue/${id}`);
     telegramNotifier = createMock<TelegramNotifier>();
     telegramNotifier.send.mockResolvedValue(undefined);
+    fixScheduler = createMock<FixScheduler>();
+    worktreeService = createMock<WorktreeService>();
+    worktreeService.isChangedLocally.mockResolvedValue(false);
 
     const lokiCursorStore = createMock<LokiCursorStore>();
 
@@ -128,6 +135,8 @@ describe('WatcherOrchestrator (unit)', () => {
         { provide: TriageAgent, useValue: triageAgent },
         { provide: YouTrackClient, useValue: youTrackClient },
         { provide: TelegramNotifier, useValue: telegramNotifier },
+        { provide: FixScheduler, useValue: fixScheduler },
+        { provide: WorktreeService, useValue: worktreeService },
         { provide: ConfigService, useValue: configService }
       ]
     }).compile();
@@ -176,6 +185,8 @@ describe('WatcherOrchestrator (unit)', () => {
       expect(incident).toMatchObject({
         verdict: 'code_bug',
         ticketId: 'SHOP-1',
+        summary: 'Payment fails for an empty cart',
+        suspiciousInput: false,
         triageAttempts: 1,
         triagedBy: { runner: 'claude-code', model: 'claude-haiku-5-5' }
       });
@@ -204,6 +215,56 @@ describe('WatcherOrchestrator (unit)', () => {
         'Sorted again as `code_bug`: The order has no total when the cart is empty'
       );
       expect((await incidentsStore.findAll())[0]?.ticketId).toBe('SHOP-9');
+    });
+
+    it('should check the file of the cause against origin before a ticket for a defect', async () => {
+      lokiClient.findAll.mockResolvedValue([line('Order 1 failed')]);
+
+      await runPass();
+
+      expect(worktreeService.isChangedLocally).toHaveBeenCalledWith(expect.objectContaining({ name: 'shop' }), 'src/order.service.ts');
+      expect(youTrackClient.createIssue).toHaveBeenCalledTimes(1);
+    });
+
+    it('should open no ticket for a defect in a local edit and tell the owner without a link', async () => {
+      lokiClient.findAll.mockResolvedValue([line('Order 1 failed')]);
+      worktreeService.isChangedLocally.mockResolvedValue(true);
+
+      await runPass();
+
+      const [incident] = await incidentsStore.findAll();
+
+      expect(youTrackClient.createIssue).not.toHaveBeenCalled();
+      expect(incident).toMatchObject({ verdict: 'code_bug', ticketId: undefined });
+      expect(incident?.reason).toMatch(/No ticket: `src\/order\.service\.ts` differs from origin\/main: a local edit/);
+      expect(messages()).toEqual([
+        'code_bug without a ticket: Payment fails for an empty cart\n`src/order.service.ts` differs from origin/main: a local edit, not committed or not pushed'
+      ]);
+    });
+
+    it('should open the ticket when git cannot tell, and not check a defect without a place', async () => {
+      lokiClient.findAll.mockResolvedValue([line('Order 1 failed')]);
+      worktreeService.isChangedLocally.mockRejectedValue(new Error('git could not start'));
+
+      await runPass();
+
+      expect(youTrackClient.createIssue).toHaveBeenCalledTimes(1);
+
+      triageAgent.processIncident.mockResolvedValue(triageResultFixture({ place: undefined }));
+      worktreeService.isChangedLocally.mockClear();
+      lokiClient.findAll.mockResolvedValue([line('Other failure', { key: 'k9', context: 'CartService' })]);
+      await runPass();
+
+      expect(worktreeService.isChangedLocally).not.toHaveBeenCalled();
+    });
+
+    it('should not check the file of an external cause', async () => {
+      lokiClient.findAll.mockResolvedValue([line('Remote site answered 429')]);
+      triageAgent.processIncident.mockResolvedValue(triageResultFixture({ verdict: VerdictEnum.EXTERNAL }));
+
+      await runPass();
+
+      expect(worktreeService.isChangedLocally).not.toHaveBeenCalled();
     });
 
     it('should open no ticket and send nothing for an external cause', async () => {
@@ -284,7 +345,7 @@ describe('WatcherOrchestrator (unit)', () => {
       await runPass();
 
       expect((await incidentsStore.findAll())[0]?.resolvedAt).toBeDefined();
-      expect(messages().at(-1)).toBe('Recovered: Loki of the target cannot be read, the watcher is blind');
+      expect(messages().at(-1)).toBe('Loki of the target can be read again, the watcher sees');
     });
 
     it('should call the target down after HEALTH_FAILURES_TO_ALERT failed checks in a row and have it sorted', async () => {
@@ -299,6 +360,25 @@ describe('WatcherOrchestrator (unit)', () => {
       expect((await incidentsStore.findAll())[0]).toMatchObject({ kind: 'target_down' });
       expect(messages()[0]).toBe('The target is down: /health answered 503');
       expect(triageAgent.processIncident).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('fixes', () => {
+    it('should ask for the next fix at the end of every pass, without waiting for it', async () => {
+      await runPass();
+      await runPass();
+
+      expect(fixScheduler.startNext).toHaveBeenCalledTimes(2);
+    });
+
+    it('should tell the owner the target is up again in words of the state, not of the problem', async () => {
+      healthChecker.check.mockResolvedValue({ ok: false, problem: '/health answered 503' });
+      await runPass();
+      await runPass();
+      healthChecker.check.mockResolvedValue({ ok: true });
+      await runPass();
+
+      expect(messages().at(-1)).toBe('The target is up again');
     });
   });
 

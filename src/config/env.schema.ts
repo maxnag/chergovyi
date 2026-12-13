@@ -68,17 +68,19 @@ export const envSchema = z
     /** 5 minutes — addresses found by a command are asked again after this */
     DISCOVERY_TTL_MS: positiveInt(300_000),
 
-    /** 10 minutes — one run of the agent */
+    /** 10 minutes — one run of sorting */
     AGENT_TIMEOUT_MS: positiveInt(600_000),
 
-    /** Runs of the agent in a sliding hour, all targets together */
+    /** Runs of sorting in a sliding hour, all targets together */
     AGENT_RUNS_PER_HOUR: positiveInt(6),
 
     /** Attempts to sort one fingerprint before it is left for the owner */
     TRIAGE_MAX_ATTEMPTS: positiveInt(2),
 
+    /** Turns of one run of sorting */
     AGENT_MAX_TURNS: positiveInt(30),
 
+    /** Spending of one run of sorting, in US dollars */
     AGENT_MAX_BUDGET_USD: z.preprocess(emptyToUndefined, z.coerce.number().positive().default(0.5)),
 
     /** Runner of sorting */
@@ -86,6 +88,43 @@ export const envSchema = z
 
     /** An alias (`haiku`) follows the newest version; a full model id pins one */
     TRIAGE_MODEL: z.preprocess(emptyToUndefined, z.string().default('haiku')),
+
+    /** Runner of the plan of a fix */
+    PLAN_RUNNER: z.preprocess(emptyToUndefined, z.enum(AgentRunnerNameEnum).default(AgentRunnerNameEnum.CLAUDE_CODE)),
+
+    PLAN_MODEL: z.preprocess(emptyToUndefined, z.string().default('sonnet')),
+
+    /** Runner of a fix */
+    FIX_RUNNER: z.preprocess(emptyToUndefined, z.enum(AgentRunnerNameEnum).default(AgentRunnerNameEnum.CLAUDE_CODE)),
+
+    FIX_MODEL: z.preprocess(emptyToUndefined, z.string().default('sonnet')),
+
+    /** Turns of one run of the plan or the fix */
+    FIX_MAX_TURNS: positiveInt(60),
+
+    /** Spending of one run of the plan or the fix, in US dollars */
+    FIX_MAX_BUDGET_USD: z.preprocess(emptyToUndefined, z.coerce.number().positive().default(2)),
+
+    /** 20 minutes — one run of the plan or the fix */
+    FIX_TIMEOUT_MS: positiveInt(1_200_000),
+
+    /** 10 minutes — one command of the target: installing, a check, the tests */
+    FIX_CHECK_TIMEOUT_MS: positiveInt(600_000),
+
+    /** Runs of the fix agent for one incident before it is left for the owner */
+    FIX_MAX_ATTEMPTS: positiveInt(2),
+
+    /** Fixes started in a sliding day, all targets together */
+    FIX_RUNS_PER_DAY: positiveInt(3),
+
+    /** Branches of fixes of one target not yet closed by the owner; no new fix starts past them */
+    FIX_MAX_OPEN: positiveInt(3),
+
+    /** Key of Context7 for the documentation of libraries the watcher fetches for a fix; never given to the agent */
+    CONTEXT7_API_KEY: optionalString(),
+
+    /** Folder of the worktrees of fixes; it must lie outside every git repository */
+    CHERGOVYI_WORKTREES_DIR: z.preprocess(emptyToUndefined, z.string().default('~/.chergovyi/worktrees')),
 
     /** Host that replaces a loopback address of Loki for the Loki MCP server, which runs in a container */
     LOKI_MCP_HOST: z.preprocess(emptyToUndefined, z.string().default('host.docker.internal')),

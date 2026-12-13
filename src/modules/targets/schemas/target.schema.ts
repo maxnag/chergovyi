@@ -1,6 +1,7 @@
 import { z } from 'zod';
 
 import { addressSchema } from './address.schema.js';
+import { fixSettingsSchema } from './fix-settings.schema.js';
 
 /**
  * Name of a target: it opens every message and names its state; kebab-case
@@ -38,15 +39,21 @@ export const targetSchema = z
           .object({
             field: z.string().min(1).default('Stage'),
             initial: z.string().min(1).default('Backlog'),
+            develop: z.string().min(1).default('Develop'),
+            review: z.string().min(1).default('Review'),
             done: z.string().min(1).default('Done')
           })
           .strict()
-          .default({ field: 'Stage', initial: 'Backlog', done: 'Done' }),
+          .default({ field: 'Stage', initial: 'Backlog', develop: 'Develop', review: 'Review', done: 'Done' }),
         tags: z
           .object({
             autofix: z.string().min(1),
             codeBug: z.string().min(1),
-            unknown: z.string().min(1)
+            unknown: z.string().min(1),
+            /** Set when a fix stops and waits for the owner; required with `fix` */
+            needsOwner: z.string().min(1).optional(),
+            /** Set when a deployed fix is rolled back */
+            rolledBack: z.string().min(1).optional()
           })
           .strict()
       })
@@ -62,8 +69,13 @@ export const targetSchema = z
         disallowedTools: z.array(z.string().min(1)).default([])
       })
       .strict()
-      .default({ mcpConfigs: [], allowedTools: [], disallowedTools: [] })
+      .default({ mcpConfigs: [], allowedTools: [], disallowedTools: [] }),
+    fix: fixSettingsSchema.optional()
   })
-  .strict();
+  .strict()
+  .refine(target => !target.fix || target.youTrack.tags.needsOwner, {
+    message: 'youTrack.tags.needsOwner is required when fix is set',
+    path: ['youTrack', 'tags', 'needsOwner']
+  });
 
 export type ITarget = z.infer<typeof targetSchema>;

@@ -63,6 +63,19 @@ describe('sanitize', () => {
     expect(sanitize('x '.repeat(2001))).toBe(`${'x '.repeat(2000)}…`);
   });
 
+  it('should keep a path of lowercase words, however long', () => {
+    expect(sanitize('at apps/api/src/modules/notify/repositories/notification.repository.ts:137')).toBe(
+      'at apps/api/src/modules/notify/repositories/notification.repository.ts:137'
+    );
+  });
+
+  it('should mask a long token with slashes, a long lowercase word and a long path in camelCase', () => {
+    expect(sanitize('key aB3dE5fG7hJ9kL1mN3pQ5rS7tU9vW1xY3zA5b/C7dE9')).toBe('key [secret]');
+    expect(sanitize('abcdefghijklmnopqrstuvwxyzabcdefghijklmnop')).toBe('[secret]');
+    expect(sanitize('src/modules/notifyService/repositories/longFileNameForTesting.ts')).toBe('[secret].ts');
+    expect(sanitize('cache/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa+b')).toBe('[secret]');
+  });
+
   it('should leave an ordinary error alone', () => {
     expect(sanitize('TypeError: Cannot read properties of undefined')).toBe('TypeError: Cannot read properties of undefined');
   });

@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { targetFixture } from '../../../../test/fixtures/target.fixture.js';
 import { configByKey } from '../../../../test/helpers/config.helper.js';
+import { runCommand } from '../../../common/helpers/run-command.helper.js';
 import { AgentRunnersService } from '../../agent/services/agent-runners.service.js';
 import { HealthChecker } from '../../health/services/health.checker.js';
 import { LokiClient } from '../../loki/services/loki.client.js';
@@ -12,6 +13,44 @@ import { DiscoverService } from '../../targets/services/discover.service.js';
 import { TargetsService } from '../../targets/services/targets.service.js';
 import { YouTrackClient } from '../../tickets/services/you-track.client.js';
 import { PreflightService } from './preflight.service.js';
+
+vi.mock('../../../common/helpers/run-command.helper.js', () => ({ runCommand: vi.fn() }));
+
+/**
+ * A fictional target with fixes on
+ *
+ * @returns {ReturnType<typeof targetFixture>}
+ */
+function fixTarget(): ReturnType<typeof targetFixture> {
+  return targetFixture(process.cwd(), {
+    youTrack: { project: 'SHOP', tags: { autofix: '6-1', codeBug: '6-2', unknown: '6-3', needsOwner: '6-4' } },
+    fix: {
+      editablePaths: ['src/**'],
+      install: [['tool', 'install']],
+      checks: [['tool', 'check']],
+      testPaths: ['**/*.spec.ts'],
+      testCommand: ['tool', 'test', '{files}']
+    }
+  });
+}
+
+/**
+ * Answer of git to the two questions of preflight: the address of `origin` and whether a folder is inside a repository
+ *
+ * @param {boolean} hasOrigin
+ * @param {boolean} worktreesInsideRepository
+ *
+ * @returns {void}
+ */
+function answerGit(hasOrigin: boolean, worktreesInsideRepository: boolean): void {
+  vi.mocked(runCommand).mockImplementation(async request =>
+    Promise.resolve(
+      request.argv.includes('get-url')
+        ? { code: hasOrigin ? 0 : 2, stdout: hasOrigin ? 'git@example.invalid:shop.git' : '', stderr: '', timedOut: false }
+        : { code: worktreesInsideRepository ? 0 : 128, stdout: worktreesInsideRepository ? 'true\n' : '', stderr: '', timedOut: false }
+    )
+  );
+}
 
 /**
  * Every variable the watcher needs, with fictional values
@@ -23,7 +62,8 @@ const VARIABLES: Readonly<Record<string, unknown>> = {
   YOUTRACK_TOKEN: 'fake-token',
   TELEGRAM_BOT_TOKEN: 'fake-bot',
   TELEGRAM_CHAT_ID: '42',
-  COMMAND_TIMEOUT_MS: 1000
+  COMMAND_TIMEOUT_MS: 1000,
+  CHERGOVYI_WORKTREES_DIR: '/nonexistent/chergovyi/worktrees'
 };
 
 describe('PreflightService (unit)', () => {
@@ -155,5 +195,60 @@ describe('PreflightService (unit)', () => {
     targetsService.findAll.mockResolvedValue([targetFixture('/srv/no-such-repository')]);
 
     await expect(subjectUnderTest.validateAll()).rejects.toThrow('shop: repository /srv/no-such-repository does not exist');
+  });
+  describe('a target with fixes', () => {
+    beforeEach(() => {
+      targetsService.findAll.mockResolvedValue([fixTarget()]);
+      youTrackClient.findTagIds.mockResolvedValue(new Set(['6-1', '6-2', '6-3', '6-4']));
+      youTrackClient.findFieldValues.mockResolvedValue(new Set(['Backlog', 'Develop', 'Review', 'Done']));
+      answerGit(true, false);
+    });
+
+    it('should start when the target has origin, the stages and the tag, and worktrees lie outside every repository', async () => {
+      expect(await subjectUnderTest.validateAll()).toHaveLength(1);
+      expect(youTrackClient.findFieldValues).toHaveBeenCalledWith('Stage');
+    });
+
+    it('should refuse a target without origin', async () => {
+      answerGit(false, false);
+
+      await expect(subjectUnderTest.validateAll()).rejects.toThrow('shop: the repository has no remote origin, which a fix starts from');
+    });
+
+    it('should refuse a folder of worktrees inside a git repository', async () => {
+      answerGit(true, true);
+
+      await expect(subjectUnderTest.validateAll()).rejects.toThrow('CHERGOVYI_WORKTREES_DIR lies inside a git repository');
+    });
+
+    it('should refuse a stage field without the values a fix sets', async () => {
+      youTrackClient.findFieldValues.mockResolvedValue(new Set(['Backlog', 'Develop', 'Done']));
+
+      await expect(subjectUnderTest.validateAll()).rejects.toThrow('shop: the field Stage has no value Review, which a fix sets');
+    });
+
+    it('should only warn when the token cannot see the values of the stage field', async () => {
+      youTrackClient.findFieldValues.mockResolvedValue(new Set());
+
+      expect(await subjectUnderTest.validateAll()).toHaveLength(1);
+    });
+
+    it('should refuse a needs-owner tag the token cannot see', async () => {
+      youTrackClient.findTagIds.mockResolvedValue(new Set(['6-1', '6-2', '6-3']));
+
+      await expect(subjectUnderTest.validateAll()).rejects.toThrow(
+        'shop: the YouTrack tag 6-4 (needsOwner) is missing or not shared with the token'
+      );
+    });
+
+    it('should not ask git or the stage values for a target without fixes', async () => {
+      targetsService.findAll.mockResolvedValue([targetFixture(process.cwd())]);
+      vi.mocked(runCommand).mockClear();
+
+      await subjectUnderTest.validateAll();
+
+      expect(runCommand).not.toHaveBeenCalled();
+      expect(youTrackClient.findFieldValues).not.toHaveBeenCalled();
+    });
   });
 });

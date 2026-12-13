@@ -9,10 +9,12 @@ import type { IAgentRunner } from '../interfaces/agent-runner.interface.js';
 /**
  * Setting that names the runner of each task
  *
- * @type {Readonly<Record<AgentTaskEnum, 'TRIAGE_RUNNER'>>}
+ * @type {Readonly<Record<AgentTaskEnum, 'TRIAGE_RUNNER' | 'PLAN_RUNNER' | 'FIX_RUNNER'>>}
  */
-const RUNNER_SETTINGS: Readonly<Record<AgentTaskEnum, 'TRIAGE_RUNNER'>> = {
-  [AgentTaskEnum.TRIAGE]: 'TRIAGE_RUNNER'
+const RUNNER_SETTINGS: Readonly<Record<AgentTaskEnum, 'TRIAGE_RUNNER' | 'PLAN_RUNNER' | 'FIX_RUNNER'>> = {
+  [AgentTaskEnum.TRIAGE]: 'TRIAGE_RUNNER',
+  [AgentTaskEnum.PLAN]: 'PLAN_RUNNER',
+  [AgentTaskEnum.FIX]: 'FIX_RUNNER'
 };
 
 /**

@@ -2,6 +2,7 @@ import { Injectable, Logger, type OnApplicationBootstrap, type OnApplicationShut
 import { ConfigService } from '@nestjs/config';
 
 import type { IEnv } from '../../../config/env.schema.js';
+import { WorktreeService } from '../../fix/services/worktree.service.js';
 import { tailLogFiles } from '../../health/helpers/log-tail.helper.js';
 import { HealthChecker } from '../../health/services/health.checker.js';
 import { IncidentKindEnum } from '../../incidents/enums/incident-kind.enum.js';
@@ -9,6 +10,7 @@ import { VerdictEnum } from '../../incidents/enums/verdict.enum.js';
 import { sanitize } from '../../incidents/helpers/sanitize.helper.js';
 import type { IIncident } from '../../incidents/schemas/incident.schema.js';
 import { IncidentsStore } from '../../incidents/services/incidents.store.js';
+import { RunKindEnum } from '../../limits/enums/run-kind.enum.js';
 import { LimitsService } from '../../limits/services/limits.service.js';
 import { errorQuery } from '../../loki/helpers/log-entry.helper.js';
 import { LokiCursorStore } from '../../loki/services/loki-cursor.store.js';
@@ -21,6 +23,7 @@ import { ticketDescription, ticketSummary } from '../../tickets/helpers/ticket-t
 import { YouTrackClient } from '../../tickets/services/you-track.client.js';
 import type { ITriageResult } from '../../triage/interfaces/triage-result.interface.js';
 import { TriageAgent } from '../../triage/services/triage.agent.js';
+import { FixScheduler } from './fix.scheduler.js';
 
 /**
  * Nanoseconds in a millisecond
@@ -61,9 +64,20 @@ const PROBLEM_TITLES: Readonly<Record<string, string>> = {
 };
 
 /**
+ * Words for a person when a problem of the whole target is over: the state now, never the title of the problem
+ *
+ * @type {Readonly<Record<string, string>>}
+ */
+const RECOVERY_TITLES: Readonly<Record<string, string>> = {
+  [IncidentKindEnum.TARGET_DOWN]: 'The target is up again',
+  [IncidentKindEnum.LOKI_UNREACHABLE]: 'Loki of the target can be read again, the watcher sees'
+};
+
+/**
  * The loop of the watcher: every `POLL_INTERVAL_MS` it reads the new error lines of each target from Loki and checks
  * its health, records what it found in the journal, has new incidents sorted once their grouping window has passed,
- * and comments repeats on their tickets. One pass runs at a time
+ * comments repeats on their tickets, and asks for the next fix, which runs apart from the passes. One pass runs at a
+ * time
  */
 @Injectable()
 export class WatcherOrchestrator implements OnApplicationBootstrap, OnApplicationShutdown {
@@ -134,6 +148,8 @@ export class WatcherOrchestrator implements OnApplicationBootstrap, OnApplicatio
    * @param {TriageAgent} triageAgent
    * @param {YouTrackClient} youTrackClient
    * @param {TelegramNotifier} telegramNotifier
+   * @param {FixScheduler} fixScheduler
+   * @param {WorktreeService} worktreeService
    * @param {ConfigService<IEnv, true>} configService
    */
   constructor(
@@ -147,6 +163,8 @@ export class WatcherOrchestrator implements OnApplicationBootstrap, OnApplicatio
     private readonly triageAgent: TriageAgent,
     private readonly youTrackClient: YouTrackClient,
     private readonly telegramNotifier: TelegramNotifier,
+    private readonly fixScheduler: FixScheduler,
+    private readonly worktreeService: WorktreeService,
     private readonly configService: ConfigService<IEnv, true>
   ) {}
 
@@ -214,6 +232,7 @@ export class WatcherOrchestrator implements OnApplicationBootstrap, OnApplicatio
 
     await this.processPending();
     await this.processRepeats();
+    this.fixScheduler.startNext();
   }
 
   /**
@@ -354,7 +373,7 @@ export class WatcherOrchestrator implements OnApplicationBootstrap, OnApplicatio
 
     for (const incident of open) {
       await this.incidentsStore.update(incident.fingerprint, { resolvedAt: new Date().toISOString() });
-      await this.telegramNotifier.send(target.name, `Recovered: ${PROBLEM_TITLES[kind] ?? kind}`);
+      await this.telegramNotifier.send(target.name, RECOVERY_TITLES[kind] ?? `Recovered: ${kind}`);
     }
   }
 
@@ -394,7 +413,7 @@ export class WatcherOrchestrator implements OnApplicationBootstrap, OnApplicatio
         continue;
       }
 
-      if (!(await this.limitsService.acquireRun(Date.now()))) {
+      if (!(await this.limitsService.acquireRun(RunKindEnum.TRIAGE, Date.now()))) {
         await this.noticeLimit(target, pending.length);
 
         return;
@@ -418,14 +437,17 @@ export class WatcherOrchestrator implements OnApplicationBootstrap, OnApplicatio
 
     try {
       const result = await this.triageAgent.processIncident(target, incident, lokiURL);
-      const ticketId = TICKET_VERDICTS.has(result.verdict) ? await this.openTicket(target, incident, result) : undefined;
+      const localChange = await this.findLocalChange(target, result);
+      const ticketId = TICKET_VERDICTS.has(result.verdict) && !localChange ? await this.openTicket(target, incident, result) : undefined;
 
       await this.incidentsStore.update(incident.fingerprint, {
         verdict: result.verdict,
-        reason: result.reason,
+        reason: localChange ? `${result.reason} No ticket: ${localChange}` : result.reason,
+        summary: result.summary,
         ticketId,
         triagedAt: startedAt,
         triagedBy: { runner: result.runner, model: result.model },
+        suspiciousInput: result.suspiciousInput,
         triageAttempts: incident.triageAttempts + 1,
         commentedAt: startedAt,
         countAtComment: incident.count
@@ -438,10 +460,15 @@ export class WatcherOrchestrator implements OnApplicationBootstrap, OnApplicatio
         verdict: result.verdict,
         ticket_id: ticketId,
         suspicious_input: result.suspiciousInput,
+        local_change: Boolean(localChange),
         cost_usd: result.costUSD,
         runner: result.runner,
         model: result.model
       });
+
+      if (localChange) {
+        await this.telegramNotifier.send(target.name, `${result.verdict} without a ticket: ${result.summary}\n${localChange}`);
+      }
 
       if (ticketId) {
         const warning = result.suspiciousInput ? '\nThe log held text that reads as instructions to the agent.' : '';
@@ -469,6 +496,34 @@ export class WatcherOrchestrator implements OnApplicationBootstrap, OnApplicatio
           `Could not sort ${incident.fingerprint} after ${attempts} attempts: ${(error as Error).message}`
         );
       }
+    }
+  }
+
+  /**
+   * Why a defect gets no ticket: the file of its cause differs from `origin` — an edit in the working copy that is not
+   * committed or not pushed, which nobody else has and a fix could not find. Nothing for other verdicts, a defect
+   * without a place, or when git cannot tell
+   *
+   * @param {ITarget} target
+   * @param {ITriageResult} result
+   *
+   * @returns {Promise<string | undefined>}
+   */
+  private async findLocalChange(target: ITarget, result: ITriageResult): Promise<string | undefined> {
+    const file = result.place?.replace(/:\d+$/, '');
+
+    if (result.verdict !== VerdictEnum.CODE_BUG || !file) {
+      return undefined;
+    }
+
+    try {
+      return (await this.worktreeService.isChangedLocally(target, file))
+        ? `\`${file}\` differs from origin/${target.fix?.baseBranch ?? 'main'}: a local edit, not committed or not pushed`
+        : undefined;
+    } catch (error) {
+      this.logger.warn({ message: 'Local change check failed', target: target.name, error_message: (error as Error).message });
+
+      return undefined;
     }
   }
 

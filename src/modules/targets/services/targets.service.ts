@@ -43,7 +43,8 @@ export class TargetsService {
     this.targets = file.targets.map(target => ({
       ...target,
       repositoryPath: resolveSettingPath(target.repositoryPath),
-      logFiles: target.logFiles.map(logFile => resolveSettingPath(logFile))
+      logFiles: target.logFiles.map(logFile => resolveSettingPath(logFile)),
+      fix: target.fix && { ...target.fix, conventionFiles: target.fix.conventionFiles.map(path => resolveSettingPath(path)) }
     }));
 
     return this.targets;

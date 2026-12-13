@@ -10,7 +10,7 @@ describe('runCommand', () => {
       timeoutMs: 10_000
     });
 
-    expect(result).toEqual({ code: 3, stdout: 'out', stderr: 'err', timedOut: false });
+    expect(result).toEqual({ code: 3, stdout: 'out', stderr: 'err', timedOut: false, aborted: false });
   });
 
   it('should pass the arguments without a shell', async () => {
@@ -38,6 +38,20 @@ describe('runCommand', () => {
     const result = await runCommand({ argv: [process.execPath, '-e', 'setTimeout(() => {}, 10_000)'], cwd: process.cwd(), timeoutMs: 200 });
 
     expect(result.timedOut).toBe(true);
+  });
+
+  it('should stop a program when the signal is aborted, and not count it as a timeout', async () => {
+    const controller = new AbortController();
+    const running = runCommand({
+      argv: [process.execPath, '-e', 'setTimeout(() => {}, 10_000)'],
+      cwd: process.cwd(),
+      timeoutMs: 10_000,
+      signal: controller.signal
+    });
+
+    controller.abort();
+
+    expect(await running).toMatchObject({ aborted: true, timedOut: false, code: null });
   });
 
   it('should fail when the program cannot start', async () => {

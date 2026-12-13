@@ -1,8 +1,12 @@
 import { access } from 'node:fs/promises';
+import { dirname } from 'node:path';
 
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 
+import { resolveSettingPath } from '../../../common/helpers/path.helper.js';
+import { runCommand } from '../../../common/helpers/run-command.helper.js';
+import { safeEnvironment } from '../../../common/helpers/safe-env.helper.js';
 import type { IEnv } from '../../../config/env.schema.js';
 import { AgentRunnersService } from '../../agent/services/agent-runners.service.js';
 import { HealthChecker } from '../../health/services/health.checker.js';
@@ -109,7 +113,7 @@ export class PreflightService {
 
     const missingTags = targets.flatMap(target =>
       Object.entries(target.youTrack.tags)
-        .filter(([, id]) => !tagIds.has(id))
+        .filter((entry): entry is [string, string] => typeof entry[1] === 'string' && !tagIds.has(entry[1]))
         .map(([role, id]) => `${target.name}: the YouTrack tag ${id} (${role}) is missing or not shared with the token`)
     );
     const fieldProblems = await Promise.all(targets.map(async target => this.validateFields(target)));
@@ -138,11 +142,96 @@ export class PreflightService {
 
       if (!fieldTypes.has(stage.field)) {
         problems.push(`${target.name}: the field ${stage.field} is missing in YouTrack`);
+      } else if (target.fix) {
+        problems.push(...(await this.validateStages(target)));
       }
 
       return problems;
     } catch (error) {
       return [`${target.name}: ${(error as Error).message}`];
+    }
+  }
+
+  /**
+   * The stage field of a target with `fix` has the values a fix sets. A token that cannot see the values only warns:
+   * YouTrack tells when a fix sets them
+   *
+   * @param {ITarget} target
+   *
+   * @throws {Error} When YouTrack refuses or does not answer
+   *
+   * @returns {Promise<string[]>}
+   */
+  private async validateStages(target: ITarget): Promise<string[]> {
+    const { field, develop, review } = target.youTrack.stage;
+    const values = await this.youTrackClient.findFieldValues(field);
+
+    if (values.size === 0) {
+      this.logger.warn({ message: 'Values of the stage field are not visible to the token', target: target.name, field });
+
+      return [];
+    }
+
+    return [develop, review]
+      .filter(value => !values.has(value))
+      .map(value => `${target.name}: the field ${field} has no value ${value}, which a fix sets`);
+  }
+
+  /**
+   * A target with `fix` has `origin`, and the folder of worktrees lies outside every git repository: Claude Code would
+   * read the instructions of a repository above the worktree
+   *
+   * @param {ITarget} target
+   *
+   * @returns {Promise<string[]>}
+   */
+  private async validateFix(target: ITarget): Promise<string[]> {
+    const timeoutMs = this.configService.get('COMMAND_TIMEOUT_MS', { infer: true });
+    const problems: string[] = [];
+    const origin = await runCommand({
+      argv: ['git', 'remote', 'get-url', 'origin'],
+      cwd: target.repositoryPath,
+      timeoutMs,
+      env: safeEnvironment()
+    });
+
+    if (origin.code !== 0) {
+      problems.push(`${target.name}: the repository has no remote origin, which a fix starts from`);
+    }
+
+    const folder = await this.existingFolderOf(resolveSettingPath(this.configService.get('CHERGOVYI_WORKTREES_DIR', { infer: true })));
+    const inside = await runCommand({
+      argv: ['git', 'rev-parse', '--is-inside-work-tree'],
+      cwd: folder,
+      timeoutMs,
+      env: safeEnvironment()
+    });
+
+    if (inside.code === 0 && inside.stdout.trim() === 'true') {
+      problems.push('CHERGOVYI_WORKTREES_DIR lies inside a git repository: move it outside every repository');
+    }
+
+    return problems;
+  }
+
+  /**
+   * The path itself, or the nearest folder above it that exists
+   *
+   * @param {string} path
+   *
+   * @returns {Promise<string>}
+   */
+  private async existingFolderOf(path: string): Promise<string> {
+    for (let current = path; ; current = dirname(current)) {
+      try {
+        await access(current);
+
+        return current;
+      } catch {
+        if (dirname(current) === current) {
+          return current;
+        }
+      }
     }
   }
 
@@ -160,11 +249,19 @@ export class PreflightService {
       return [`${target.name}: repository ${target.repositoryPath} does not exist`];
     }
 
+    const fixProblems = target.fix ? await this.validateFix(target) : [];
+
     const [loki, health] = await Promise.all([this.checkLoki(target), this.healthChecker.check(target)]);
 
-    this.logger.log({ message: 'Target checked', target: target.name, loki, health: health.ok ? 'ok' : health.problem });
+    this.logger.log({
+      message: 'Target checked',
+      target: target.name,
+      loki,
+      health: health.ok ? 'ok' : health.problem,
+      fix: target.fix ? 'on' : 'off'
+    });
 
-    return [];
+    return fixProblems;
   }
 
   /**

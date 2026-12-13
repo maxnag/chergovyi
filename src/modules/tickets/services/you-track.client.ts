@@ -24,6 +24,18 @@ const projectsSchema = z.array(z.looseObject({ id: z.string(), shortName: z.stri
 const customFieldsSchema = z.array(z.looseObject({ name: z.string(), fieldType: z.looseObject({ id: z.string() }) }));
 
 /**
+ * Custom fields with the values of their bundles in every project, as YouTrack sends them
+ */
+const fieldValuesSchema = z.array(
+  z.looseObject({
+    name: z.string(),
+    instances: z
+      .array(z.looseObject({ bundle: z.looseObject({ values: z.array(z.looseObject({ name: z.string() })).optional() }).nullish() }))
+      .optional()
+  })
+);
+
+/**
  * Issues found by a search, as YouTrack sends them
  */
 const issuesSchema = z.array(z.looseObject({ idReadable: z.string() }));
@@ -94,16 +106,7 @@ export class YouTrackClient {
    */
   async createIssue(issue: INewIssue): Promise<string> {
     const project = await this.findProject(issue.project);
-    const customFields = Object.entries(issue.fields).map(([name, value]) => {
-      const fieldType = project.fieldTypes.get(name);
-      const $type = fieldType ? ISSUE_FIELD_TYPES[fieldType] : undefined;
-
-      if (!$type) {
-        throw new Error(`The field ${name} is missing in YouTrack or of a type the watcher cannot set (${fieldType ?? 'none'})`);
-      }
-
-      return { name, $type, value: fieldType === 'string' ? value : { name: value } };
-    });
+    const customFields = Object.entries(issue.fields).map(([name, value]) => this.customFieldOf(project, name, value));
     const created = createdIssueSchema.parse(
       await this.request('/api/issues?fields=idReadable', {
         method: 'POST',
@@ -159,6 +162,67 @@ export class YouTrackClient {
   }
 
   /**
+   * Set the stage field of a ticket
+   *
+   * @param {string} projectShortName Project of the ticket: it gives the type of the field
+   * @param {string} ticketId Readable id
+   * @param {string} field Name of the field
+   * @param {string} value Name of the value
+   *
+   * @throws {Error} When the field is missing, or YouTrack refuses or does not answer
+   *
+   * @returns {Promise<void>}
+   */
+  async updateStage(projectShortName: string, ticketId: string, field: string, value: string): Promise<void> {
+    const project = await this.findProject(projectShortName);
+
+    await this.request(`/api/issues/${encodeURIComponent(ticketId)}?fields=id`, {
+      method: 'POST',
+      body: JSON.stringify({ customFields: [this.customFieldOf(project, field, value)] })
+    });
+  }
+
+  /**
+   * Add a tag to a ticket
+   *
+   * @param {string} ticketId Readable id
+   * @param {string} tagId Database id of the tag
+   *
+   * @throws {Error} When YouTrack refuses or does not answer
+   *
+   * @returns {Promise<void>}
+   */
+  async addTag(ticketId: string, tagId: string): Promise<void> {
+    await this.request(`/api/issues/${encodeURIComponent(ticketId)}/tags?fields=id`, {
+      method: 'POST',
+      body: JSON.stringify({ id: tagId })
+    });
+  }
+
+  /**
+   * Values of a field of the whole YouTrack, by the name of the field
+   *
+   * @param {string} field
+   *
+   * @throws {Error} When YouTrack refuses or does not answer
+   *
+   * @returns {Promise<Set<string>>} Names of the values; empty when the field has no bundle of values
+   */
+  async findFieldValues(field: string): Promise<Set<string>> {
+    const search = new URLSearchParams({ fields: 'name,instances(bundle(values(name)))', $top: '1000' });
+    const fields = fieldValuesSchema.parse(
+      await this.request(`/api/admin/customFieldSettings/customFields?${search.toString()}`, { method: 'GET' })
+    );
+    const values = fields
+      .filter(candidate => candidate.name === field)
+      .flatMap(candidate => candidate.instances ?? [])
+      .flatMap(instance => instance.bundle?.values ?? [])
+      .map(value => value.name);
+
+    return new Set(values);
+  }
+
+  /**
    * Ids of the tags the token can see
    *
    * @throws {Error} When YouTrack refuses or does not answer
@@ -180,6 +244,28 @@ export class YouTrackClient {
    */
   linkOf(ticketId: string): string {
     return `${this.configService.get('YOUTRACK_URL', { infer: true }) ?? ''}/issue/${ticketId}`;
+  }
+
+  /**
+   * A custom field of an issue in a request; a string field takes its value as it is, the others take `{ name }`
+   *
+   * @param {IProjectInfo} project
+   * @param {string} name
+   * @param {string} value
+   *
+   * @throws {Error} When the field is missing or of a type the watcher cannot set
+   *
+   * @returns {Readonly<Record<string, unknown>>}
+   */
+  private customFieldOf(project: IProjectInfo, name: string, value: string): Readonly<Record<string, unknown>> {
+    const fieldType = project.fieldTypes.get(name);
+    const $type = fieldType ? ISSUE_FIELD_TYPES[fieldType] : undefined;
+
+    if (!$type) {
+      throw new Error(`The field ${name} is missing in YouTrack or of a type the watcher cannot set (${fieldType ?? 'none'})`);
+    }
+
+    return { name, $type, value: fieldType === 'string' ? value : { name: value } };
   }
 
   /**

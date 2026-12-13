@@ -105,10 +105,54 @@ describe('guard hook of the agent', () => {
   });
 
   describe('writing', () => {
-    it('should refuse every tool that writes', () => {
+    /**
+     * Paths a task that edits may write
+     *
+     * @type {Record<string, string>}
+     */
+    const EDITABLE: Record<string, string> = { CHERGOVYI_EDITABLE: 'src/**,!src/migrations/**' };
+
+    it('should refuse every tool that writes when the task grants no paths', () => {
       for (const tool of ['Edit', 'Write', 'NotebookEdit', 'MultiEdit']) {
         expect(exitCodeOf(tool, { file_path: join(repository, 'src', 'a.ts') })).toBe(REFUSE);
       }
+
+      expect(exitCodeOf('Edit', { file_path: join(repository, 'src', 'a.ts') }, { CHERGOVYI_EDITABLE: '!src/**' })).toBe(REFUSE);
+    });
+
+    it('should allow Edit, Write and MultiEdit of a file the patterns name, also a new one', () => {
+      for (const tool of ['Edit', 'Write', 'MultiEdit']) {
+        expect(exitCodeOf(tool, { file_path: join(repository, 'src', 'a.ts') }, EDITABLE)).toBe(0);
+      }
+
+      expect(exitCodeOf('Write', { file_path: 'src/new/b.ts' }, EDITABLE)).toBe(0);
+    });
+
+    it('should refuse a file outside the patterns or in an excluding one', () => {
+      expect(exitCodeOf('Write', { file_path: join(repository, 'index.ts') }, EDITABLE)).toBe(REFUSE);
+      expect(exitCodeOf('Write', { file_path: join(repository, 'src', 'migrations', '1.ts') }, EDITABLE)).toBe(REFUSE);
+    });
+
+    it('should refuse a path outside the folder, through .. or through a link', () => {
+      expect(exitCodeOf('Write', { file_path: join(root, 'key') }, { CHERGOVYI_EDITABLE: '**' })).toBe(REFUSE);
+      expect(exitCodeOf('Write', { file_path: 'src/../../key' }, EDITABLE)).toBe(REFUSE);
+      expect(exitCodeOf('Edit', { file_path: join(repository, 'src', 'link') }, EDITABLE)).toBe(REFUSE);
+    });
+
+    it('should never write secrets, git, the settings of Claude Code or CI, whatever the patterns say', () => {
+      for (const file of ['src/.env', '.env.local', '.git/config', '.claude/settings.json', '.github/workflows/ci.yml']) {
+        expect(exitCodeOf('Write', { file_path: file }, { CHERGOVYI_EDITABLE: '**,src/**,.git/**,.claude/**,.github/**,.env*' })).toBe(
+          REFUSE
+        );
+      }
+    });
+
+    it('should refuse NotebookEdit even with patterns', () => {
+      expect(exitCodeOf('NotebookEdit', { notebook_path: 'src/a.ipynb' }, { CHERGOVYI_EDITABLE: '**' })).toBe(REFUSE);
+    });
+
+    it('should refuse a write without a path or an unknown folder', () => {
+      expect(exitCodeOf('Write', {}, EDITABLE)).toBe(REFUSE);
     });
   });
 
@@ -141,8 +185,9 @@ describe('guard hook of the agent', () => {
   });
 
   describe('MCP tools', () => {
-    it('should allow Loki', () => {
-      expect(exitCodeOf('mcp__loki__loki_query', {})).toBe(0);
+    it('should allow Loki only when the watcher granted it', () => {
+      expect(exitCodeOf('mcp__loki__loki_query', {}, { CHERGOVYI_ALLOWED_MCP: 'mcp__loki__' })).toBe(0);
+      expect(exitCodeOf('mcp__loki__loki_query', {})).toBe(REFUSE);
     });
 
     it('should refuse YouTrack, Context7 and a server the watcher did not grant', () => {

@@ -1,14 +1,16 @@
 import { realpathSync } from 'node:fs';
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { basename, dirname, isAbsolute, join, matchesGlob, relative, resolve, sep } from 'node:path';
 
 /**
- * PreToolUse hook of the on-call agent: the second wall behind its permissions. The agent reads untrusted log text,
- * so whatever its permissions allow, this hook refuses any write, any read outside the repository of the target, any
- * file of secrets, any shell command but reading git history, and any MCP tool the watcher did not grant. Exit code 2
- * refuses the call and shows the reason to the agent.
+ * PreToolUse hook of the on-call agent: the second wall behind its permissions. The agent reads untrusted text, so
+ * whatever its permissions allow, this hook refuses any write the task did not grant, any read outside the repository
+ * of the target, any file of secrets, any shell command but reading git history, and any MCP tool the watcher did not
+ * grant. Exit code 2 refuses the call and shows the reason to the agent.
  *
- * The watcher sets CHERGOVYI_REPOSITORY (the repository the agent may read) and CHERGOVYI_ALLOWED_MCP (prefixes of the MCP
- * tools it may call, separated by commas).
+ * The watcher sets CHERGOVYI_REPOSITORY (the repository or worktree the agent may read), CHERGOVYI_EDITABLE (glob
+ * patterns of the files it may change, relative to that folder, separated by commas; a pattern that starts with `!`
+ * excludes what it matches; no plain pattern — nothing) and
+ * CHERGOVYI_ALLOWED_MCP (prefixes of the MCP tools it may call, separated by commas).
  */
 
 /**
@@ -19,11 +21,25 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'nod
 const REFUSE = 2;
 
 /**
- * Tools that write
+ * Tools that write files, within the editable paths of the task
  *
  * @type {ReadonlySet<string>}
  */
-const WRITING_TOOLS = new Set(['Edit', 'Write', 'NotebookEdit', 'MultiEdit']);
+const WRITING_TOOLS = new Set(['Edit', 'Write', 'MultiEdit']);
+
+/**
+ * Tools that are refused whatever the task grants
+ *
+ * @type {ReadonlySet<string>}
+ */
+const REFUSED_TOOLS = new Set(['NotebookEdit']);
+
+/**
+ * Folders write never enters, whatever the patterns say: git itself, the settings of Claude Code and CI
+ *
+ * @type {ReadonlySet<string>}
+ */
+const UNWRITABLE_FOLDERS = new Set(['.git', '.claude', '.github']);
 
 /**
  * Tools that read files
@@ -31,13 +47,6 @@ const WRITING_TOOLS = new Set(['Edit', 'Write', 'NotebookEdit', 'MultiEdit']);
  * @type {ReadonlySet<string>}
  */
 const READING_TOOLS = new Set(['Read', 'Glob', 'Grep']);
-
-/**
- * MCP tools every run may call
- *
- * @type {readonly string[]}
- */
-const BASE_MCP = ['mcp__loki__'];
 
 /**
  * The only shell commands: reading the history of the repository
@@ -176,6 +185,68 @@ function readingRefusalOf(input, root) {
 }
 
 /**
+ * Mark of a pattern that excludes
+ *
+ * @type {string}
+ */
+const EXCLUDE = '!';
+
+/**
+ * Patterns of the files the task may change, and those it may not
+ *
+ * @returns {{ included: string[], excluded: string[] }}
+ */
+function editablePatterns() {
+  const patterns = (process.env.CHERGOVYI_EDITABLE ?? '')
+    .split(',')
+    .map(pattern => pattern.trim())
+    .filter(Boolean);
+
+  return {
+    included: patterns.filter(pattern => !pattern.startsWith(EXCLUDE)),
+    excluded: patterns.filter(pattern => pattern.startsWith(EXCLUDE)).map(pattern => pattern.slice(EXCLUDE.length))
+  };
+}
+
+/**
+ * Why write is refused, or nothing when it may run: the task grants writes, the path after its links are resolved
+ * lies inside the folder, matches one of the patterns and none of the excluding ones, enters no forbidden folder and
+ * is no file of secrets
+ *
+ * @param {Record<string, unknown>} input
+ * @param {string | undefined} root
+ *
+ * @returns {string | undefined}
+ */
+function writingRefusalOf(input, root) {
+  const { included, excluded } = editablePatterns();
+
+  if (included.length === 0) {
+    return 'this task does not write files';
+  }
+
+  if (!root || typeof input.file_path !== 'string' || input.file_path === '') {
+    return 'the folder of the task or the path of the file is unknown';
+  }
+
+  if (!isInside(root, input.file_path)) {
+    return 'only files inside the folder of the task are written';
+  }
+
+  const inside = relative(root, realOf(resolve(root, input.file_path)));
+
+  if (isSecretFile(inside) || inside.split(sep).some(part => UNWRITABLE_FOLDERS.has(part))) {
+    return 'files of secrets, git, Claude Code and CI are never written';
+  }
+
+  const path = inside.split(sep).join('/');
+
+  return included.some(pattern => matchesGlob(path, pattern)) && !excluded.some(pattern => matchesGlob(path, pattern))
+    ? undefined
+    : 'only the files the task names may be changed';
+}
+
+/**
  * Why a call is refused, or nothing when it may run
  *
  * @param {string} tool
@@ -185,8 +256,12 @@ function readingRefusalOf(input, root) {
  * @returns {string | undefined}
  */
 function refusalOf(tool, input, root) {
+  if (REFUSED_TOOLS.has(tool)) {
+    return 'this tool is never used by the on-call agent';
+  }
+
   if (WRITING_TOOLS.has(tool)) {
-    return 'the on-call agent does not write files';
+    return writingRefusalOf(input, root);
   }
 
   if (READING_TOOLS.has(tool)) {
@@ -202,7 +277,7 @@ function refusalOf(tool, input, root) {
   }
 
   if (tool.startsWith('mcp__')) {
-    const granted = [...BASE_MCP, ...(process.env.CHERGOVYI_ALLOWED_MCP ?? '').split(',').filter(Boolean)];
+    const granted = (process.env.CHERGOVYI_ALLOWED_MCP ?? '').split(',').filter(Boolean);
 
     return granted.some(prefix => (prefix.endsWith('__') ? tool.startsWith(prefix) : tool === prefix))
       ? undefined

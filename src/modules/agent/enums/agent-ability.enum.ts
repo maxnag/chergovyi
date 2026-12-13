@@ -9,5 +9,8 @@ export enum AgentAbilityEnum {
   READ_GIT_HISTORY = 'read_git_history',
 
   /** Query the target's logs */
-  READ_LOGS = 'read_logs'
+  READ_LOGS = 'read_logs',
+
+  /** Change files of the working folder of the task, only those its `editablePaths` name */
+  EDIT_WORKTREE = 'edit_worktree'
 }

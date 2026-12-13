@@ -66,6 +66,30 @@ describe('TargetsService (unit)', () => {
     });
   });
 
+  it('should resolve the convention files of a fix', async () => {
+    const fix = {
+      editablePaths: ['src/**'],
+      install: [['tool', 'install']],
+      checks: [['tool', 'check']],
+      testPaths: ['**/*.spec.ts'],
+      testCommand: ['tool', 'test', '{files}'],
+      conventionFiles: ['~/conventions/style.md']
+    };
+
+    await writeFile(
+      join(folder, 'targets.json'),
+      JSON.stringify({
+        targets: [
+          { ...TARGET, youTrack: { project: 'SHOP', tags: { autofix: '6-1', codeBug: '6-2', unknown: '6-3', needsOwner: '6-4' } }, fix }
+        ]
+      })
+    );
+
+    const [target] = await subjectUnderTest.findAll();
+
+    expect(target?.fix?.conventionFiles).toEqual([join(homedir(), 'conventions', 'style.md')]);
+  });
+
   it('should read the file once', async () => {
     await writeFile(join(folder, 'targets.json'), JSON.stringify({ targets: [TARGET] }));
     await subjectUnderTest.findAll();
