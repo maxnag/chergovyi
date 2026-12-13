@@ -1,0 +1,14 @@
+#!/bin/sh
+set -eu
+
+if ! command -v gitleaks >/dev/null 2>&1; then
+  echo "pre-commit: gitleaks is not installed, commit blocked. macOS: brew install gitleaks" >&2
+  exit 1
+fi
+
+if ! gitleaks git --staged --redact --no-banner "$(git rev-parse --show-toplevel)"; then
+  echo "pre-commit: a secret was found or the scan failed, commit blocked" >&2
+  exit 1
+fi
+
+pnpm exec lint-staged --concurrent false --continue-on-error

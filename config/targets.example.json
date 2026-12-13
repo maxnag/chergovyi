@@ -1,0 +1,28 @@
+{
+  "targets": [
+    {
+      "name": "my-app",
+      "repositoryPath": "~/projects/my-app",
+      "loki": {
+        "address": { "command": ["docker", "compose", "port", "loki", "3100"], "pattern": "^(\\S+:\\d+)$" },
+        "selector": "{service_name=~\"api|worker\"}",
+        "levels": ["error", "fatal"]
+      },
+      "health": {
+        "address": { "url": "http://127.0.0.1:3000" },
+        "path": "/health"
+      },
+      "logFiles": ["~/Library/Logs/my-app/api.log"],
+      "youTrack": {
+        "project": "APP",
+        "fingerprintField": "Fingerprint",
+        "tags": { "autofix": "1-1", "codeBug": "1-2", "unknown": "1-3" }
+      },
+      "agent": {
+        "mcpConfigs": [],
+        "allowedTools": [],
+        "disallowedTools": []
+      }
+    }
+  ]
+}

@@ -1,0 +1,23 @@
+{
+  "mcpServers": {
+    "loki": {
+      "command": "docker",
+      "args": [
+        "run",
+        "--rm",
+        "-i",
+        "--read-only",
+        "--cap-drop",
+        "ALL",
+        "--security-opt",
+        "no-new-privileges",
+        "-e",
+        "LOKI_URL",
+        "ghcr.io/lexfrei/mcp-loki@sha256:e81844c4bf4d671a198bf59e475cad9d6fa1870e9801bfc3ac40f649567b920c"
+      ],
+      "env": {
+        "LOKI_URL": "${CHERGOVYI_LOKI_URL}"
+      }
+    }
+  }
+}

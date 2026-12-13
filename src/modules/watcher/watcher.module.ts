@@ -1,0 +1,31 @@
+import { Module } from '@nestjs/common';
+
+import { HealthModule } from '../health/health.module.js';
+import { IncidentsModule } from '../incidents/incidents.module.js';
+import { LimitsModule } from '../limits/limits.module.js';
+import { LokiModule } from '../loki/loki.module.js';
+import { NotifyModule } from '../notify/notify.module.js';
+import { PreflightModule } from '../preflight/preflight.module.js';
+import { TargetsModule } from '../targets/targets.module.js';
+import { TicketsModule } from '../tickets/tickets.module.js';
+import { TriageModule } from '../triage/triage.module.js';
+import { WatcherOrchestrator } from './services/watcher.orchestrator.js';
+
+/**
+ * The loop of the watcher
+ */
+@Module({
+  imports: [
+    PreflightModule,
+    TargetsModule,
+    LokiModule,
+    HealthModule,
+    IncidentsModule,
+    LimitsModule,
+    TriageModule,
+    TicketsModule,
+    NotifyModule
+  ],
+  providers: [WatcherOrchestrator]
+})
+export class WatcherModule {}
