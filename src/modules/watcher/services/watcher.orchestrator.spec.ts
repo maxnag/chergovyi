@@ -1,0 +1,328 @@
+import { rm, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+
+import { type DeepMocked, createMock } from '@golevelup/ts-vitest';
+import { ConfigService } from '@nestjs/config';
+import { Test, type TestingModule } from '@nestjs/testing';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+
+import { targetFixture } from '../../../../test/fixtures/target.fixture.js';
+import { triageResultFixture } from '../../../../test/fixtures/triage-result.fixture.js';
+import { configByKey } from '../../../../test/helpers/config.helper.js';
+import { temporaryFolder } from '../../../../test/helpers/temporary-folder.helper.js';
+import { HealthChecker } from '../../health/services/health.checker.js';
+import { VerdictEnum } from '../../incidents/enums/verdict.enum.js';
+import { IncidentsStore } from '../../incidents/services/incidents.store.js';
+import { LimitsService } from '../../limits/services/limits.service.js';
+import type { ILogEntry } from '../../loki/interfaces/log-entry.interface.js';
+import { LokiCursorStore } from '../../loki/services/loki-cursor.store.js';
+import { LokiClient } from '../../loki/services/loki.client.js';
+import { TelegramNotifier } from '../../notify/services/telegram.notifier.js';
+import { PreflightService } from '../../preflight/services/preflight.service.js';
+import { DiscoverService } from '../../targets/services/discover.service.js';
+import { YouTrackClient } from '../../tickets/services/you-track.client.js';
+import { TriageAgent } from '../../triage/services/triage.agent.js';
+import { WatcherOrchestrator } from './watcher.orchestrator.js';
+
+/**
+ * An error line of Loki
+ *
+ * @param {string} message
+ * @param {Partial<ILogEntry>} changes
+ *
+ * @returns {ILogEntry}
+ */
+function line(message: string, changes: Partial<ILogEntry> = {}): ILogEntry {
+  return {
+    timestampNs: 1_000_000_000n,
+    timestampMs: 1000,
+    key: `1000000000:${message}`,
+    service: 'api',
+    severity: 'error',
+    context: 'OrderService',
+    message,
+    ...changes
+  };
+}
+
+describe('WatcherOrchestrator (unit)', () => {
+  let moduleFixture: TestingModule;
+  let subjectUnderTest: WatcherOrchestrator;
+  let stateDir: string;
+  let lokiClient: DeepMocked<LokiClient>;
+  let healthChecker: DeepMocked<HealthChecker>;
+  let triageAgent: DeepMocked<TriageAgent>;
+  let youTrackClient: DeepMocked<YouTrackClient>;
+  let telegramNotifier: DeepMocked<TelegramNotifier>;
+  let incidentsStore: IncidentsStore;
+
+  /**
+   * One pass of the loop: start it, then wait for the pass while stopping
+   *
+   * @returns {Promise<void>}
+   */
+  async function runPass(): Promise<void> {
+    await subjectUnderTest.onApplicationBootstrap();
+    await subjectUnderTest.onApplicationShutdown();
+  }
+
+  /**
+   * Texts sent to Telegram
+   *
+   * @returns {string[]}
+   */
+  function messages(): string[] {
+    return telegramNotifier.send.mock.calls.map(([, text]) => text);
+  }
+
+  beforeEach(async () => {
+    stateDir = await temporaryFolder('watcher');
+
+    const configService = createMock<ConfigService>();
+
+    configService.get.mockImplementation(
+      configByKey({
+        CHERGOVYI_STATE_DIR: stateDir,
+        POLL_INTERVAL_MS: 3_600_000,
+        GROUP_WINDOW_MS: 0,
+        TRIAGE_MAX_ATTEMPTS: 2,
+        AGENT_RUNS_PER_HOUR: 6,
+        REPEAT_NOTICE_MS: 3_600_000,
+        HEALTH_FAILURES_TO_ALERT: 2
+      })
+    );
+    lokiClient = createMock<LokiClient>();
+    lokiClient.findAll.mockResolvedValue([]);
+    healthChecker = createMock<HealthChecker>();
+    healthChecker.check.mockResolvedValue({ ok: true });
+    triageAgent = createMock<TriageAgent>();
+    triageAgent.processIncident.mockResolvedValue(triageResultFixture());
+    youTrackClient = createMock<YouTrackClient>();
+    youTrackClient.findFirst.mockResolvedValue(undefined);
+    youTrackClient.createIssue.mockResolvedValue('SHOP-1');
+    youTrackClient.linkOf.mockImplementation(id => `https://tracker.example/issue/${id}`);
+    telegramNotifier = createMock<TelegramNotifier>();
+    telegramNotifier.send.mockResolvedValue(undefined);
+
+    const lokiCursorStore = createMock<LokiCursorStore>();
+
+    lokiCursorStore.findStart.mockResolvedValue(0n);
+    lokiCursorStore.update.mockImplementation(async (_target, entries) => Promise.resolve([...entries]));
+
+    moduleFixture = await Test.createTestingModule({
+      providers: [
+        WatcherOrchestrator,
+        IncidentsStore,
+        LimitsService,
+        {
+          provide: PreflightService,
+          useValue: createMock<PreflightService>({ validateAll: async () => Promise.resolve([targetFixture()]) })
+        },
+        {
+          provide: DiscoverService,
+          useValue: createMock<DiscoverService>({ resolve: async () => Promise.resolve('http://127.0.0.1:3100') })
+        },
+        { provide: LokiClient, useValue: lokiClient },
+        { provide: LokiCursorStore, useValue: lokiCursorStore },
+        { provide: HealthChecker, useValue: healthChecker },
+        { provide: TriageAgent, useValue: triageAgent },
+        { provide: YouTrackClient, useValue: youTrackClient },
+        { provide: TelegramNotifier, useValue: telegramNotifier },
+        { provide: ConfigService, useValue: configService }
+      ]
+    }).compile();
+    subjectUnderTest = moduleFixture.get(WatcherOrchestrator);
+    incidentsStore = moduleFixture.get(IncidentsStore);
+  });
+
+  afterEach(async () => {
+    await subjectUnderTest.onApplicationShutdown();
+    await moduleFixture.close();
+    await rm(stateDir, { recursive: true, force: true });
+  });
+
+  it('should be defined', () => {
+    expect(subjectUnderTest).toBeDefined();
+  });
+
+  describe('a new error', () => {
+    it('should group repeats into one incident and sort it once', async () => {
+      lokiClient.findAll.mockResolvedValue([line('Order 1 failed', { key: 'k1' }), line('Order 2 failed', { key: 'k2' })]);
+
+      await runPass();
+
+      const incidents = await incidentsStore.findAll();
+
+      expect(incidents).toHaveLength(1);
+      expect(incidents[0]?.count).toBe(2);
+      expect(triageAgent.processIncident).toHaveBeenCalledTimes(1);
+    });
+
+    it('should open a ticket for a defect from the checked answer and tell the owner', async () => {
+      lokiClient.findAll.mockResolvedValue([line('Order 1 failed')]);
+
+      await runPass();
+
+      const [incident] = await incidentsStore.findAll();
+      const [issue] = youTrackClient.createIssue.mock.calls[0] ?? [];
+
+      expect(youTrackClient.findFirst).toHaveBeenCalledWith('SHOP', `{Fingerprint}: ${incident?.fingerprint} {Stage}: -{Done}`);
+      expect(issue).toMatchObject({
+        project: 'SHOP',
+        summary: '[shop] Payment fails for an empty cart',
+        fields: { Fingerprint: incident?.fingerprint, Stage: 'Backlog' },
+        tagIds: ['6-1', '6-2']
+      });
+      expect(incident).toMatchObject({ verdict: 'code_bug', ticketId: 'SHOP-1', triageAttempts: 1 });
+      expect(messages()).toEqual(['code_bug: Payment fails for an empty cart\nhttps://tracker.example/issue/SHOP-1']);
+    });
+
+    it('should tag an unclear case as unknown and warn about text that reads as instructions', async () => {
+      lokiClient.findAll.mockResolvedValue([line('Order 1 failed')]);
+      triageAgent.processIncident.mockResolvedValue(triageResultFixture({ verdict: VerdictEnum.UNKNOWN, suspiciousInput: true }));
+
+      await runPass();
+
+      expect(youTrackClient.createIssue.mock.calls[0]?.[0].tagIds).toEqual(['6-1', '6-3']);
+      expect(messages()[0]).toContain('The log held text that reads as instructions to the agent.');
+    });
+
+    it('should comment the open ticket of the same fingerprint instead of opening another', async () => {
+      lokiClient.findAll.mockResolvedValue([line('Order 1 failed')]);
+      youTrackClient.findFirst.mockResolvedValue('SHOP-9');
+
+      await runPass();
+
+      expect(youTrackClient.createIssue).not.toHaveBeenCalled();
+      expect(youTrackClient.createComment).toHaveBeenCalledWith(
+        'SHOP-9',
+        'Sorted again as `code_bug`: The order has no total when the cart is empty'
+      );
+      expect((await incidentsStore.findAll())[0]?.ticketId).toBe('SHOP-9');
+    });
+
+    it('should open no ticket and send nothing for an external cause', async () => {
+      lokiClient.findAll.mockResolvedValue([line('Remote site answered 429')]);
+      triageAgent.processIncident.mockResolvedValue(triageResultFixture({ verdict: VerdictEnum.EXTERNAL }));
+
+      await runPass();
+
+      expect(youTrackClient.createIssue).not.toHaveBeenCalled();
+      expect(messages()).toEqual([]);
+      expect((await incidentsStore.findAll())[0]).toMatchObject({ verdict: 'external', ticketId: undefined });
+    });
+  });
+
+  describe('limits', () => {
+    it('should not sort while the pause file exists, and still record the error', async () => {
+      await writeFile(join(stateDir, 'PAUSE'), '');
+      lokiClient.findAll.mockResolvedValue([line('Order 1 failed')]);
+
+      await runPass();
+
+      expect(triageAgent.processIncident).not.toHaveBeenCalled();
+      expect(await incidentsStore.findAll()).toHaveLength(1);
+    });
+
+    it('should stop sorting at the run limit and tell the owner', async () => {
+      await writeFile(join(stateDir, 'agent-runs.json'), JSON.stringify({ startedAtMs: Array.from({ length: 6 }, () => Date.now()) }));
+      lokiClient.findAll.mockResolvedValue([line('Order 1 failed')]);
+
+      await runPass();
+
+      expect(triageAgent.processIncident).not.toHaveBeenCalled();
+      expect(messages()).toEqual(['AGENT_RUNS_PER_HOUR reached, 1 incidents wait for sorting']);
+    });
+
+    it('should count a failed sorting and tell the owner after the last attempt', async () => {
+      lokiClient.findAll.mockResolvedValue([line('Order 1 failed')]);
+      triageAgent.processIncident.mockRejectedValue(new Error('Sorting gave no answer: timeout'));
+
+      await runPass();
+
+      expect((await incidentsStore.findAll())[0]?.triageAttempts).toBe(1);
+      expect((await incidentsStore.findAll())[0]?.verdict).toBeUndefined();
+      expect(messages()).toEqual([]);
+
+      lokiClient.findAll.mockResolvedValue([]);
+      await runPass();
+
+      expect((await incidentsStore.findAll())[0]?.triageAttempts).toBe(2);
+      expect(messages()[0]).toMatch(/^Could not sort [0-9a-f]{12} after 2 attempts: Sorting gave no answer: timeout$/);
+    });
+
+    it('should count a failed ticket as a failed sorting', async () => {
+      lokiClient.findAll.mockResolvedValue([line('Order 1 failed')]);
+      youTrackClient.createIssue.mockRejectedValue(new Error('YouTrack answered 500 to POST /api/issues'));
+
+      await runPass();
+
+      expect((await incidentsStore.findAll())[0]?.triageAttempts).toBe(1);
+      expect((await incidentsStore.findAll())[0]?.verdict).toBeUndefined();
+    });
+  });
+
+  describe('problems of the whole target', () => {
+    it('should record an unreachable Loki once, tell the owner once and report the recovery', async () => {
+      lokiClient.findAll.mockRejectedValue(new Error('Loki answered 503'));
+
+      await runPass();
+      await runPass();
+
+      const [incident] = await incidentsStore.findAll();
+
+      expect(incident).toMatchObject({ kind: 'loki_unreachable', count: 2, verdict: 'external' });
+      expect(messages()).toEqual(['Loki of the target cannot be read, the watcher is blind: Loki answered 503']);
+      expect(triageAgent.processIncident).not.toHaveBeenCalled();
+
+      lokiClient.findAll.mockResolvedValue([]);
+      await runPass();
+
+      expect((await incidentsStore.findAll())[0]?.resolvedAt).toBeDefined();
+      expect(messages().at(-1)).toBe('Recovered: Loki of the target cannot be read, the watcher is blind');
+    });
+
+    it('should call the target down after HEALTH_FAILURES_TO_ALERT failed checks in a row and have it sorted', async () => {
+      healthChecker.check.mockResolvedValue({ ok: false, problem: '/health answered 503' });
+
+      await runPass();
+
+      expect(await incidentsStore.findAll()).toHaveLength(0);
+
+      await runPass();
+
+      expect((await incidentsStore.findAll())[0]).toMatchObject({ kind: 'target_down' });
+      expect(messages()[0]).toBe('The target is down: /health answered 503');
+      expect(triageAgent.processIncident).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('repeats', () => {
+    it('should comment the ticket of a known error that came back, without the agent', async () => {
+      lokiClient.findAll.mockResolvedValue([line('Order 1 failed')]);
+      await runPass();
+
+      const [incident] = await incidentsStore.findAll();
+
+      await incidentsStore.update(incident?.fingerprint ?? '', { commentedAt: '2020-01-01T00:00:00.000Z' });
+      lokiClient.findAll.mockResolvedValue([line('Order 2 failed', { key: 'k2' })]);
+      await runPass();
+
+      expect(triageAgent.processIncident).toHaveBeenCalledTimes(1);
+      expect(youTrackClient.createComment).toHaveBeenCalledWith(
+        'SHOP-1',
+        expect.stringMatching(/^Seen 1 more times since .+: 2 in total, the last at .+\.$/)
+      );
+      expect((await incidentsStore.findAll())[0]?.countAtComment).toBe(2);
+    });
+
+    it('should not comment a repeat before REPEAT_NOTICE_MS has passed', async () => {
+      lokiClient.findAll.mockResolvedValue([line('Order 1 failed')]);
+      await runPass();
+      lokiClient.findAll.mockResolvedValue([line('Order 2 failed', { key: 'k2' })]);
+      await runPass();
+
+      expect(youTrackClient.createComment).not.toHaveBeenCalled();
+    });
+  });
+});

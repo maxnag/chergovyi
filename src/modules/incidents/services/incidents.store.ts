@@ -32,11 +32,12 @@ const journalSchema = z.object({ incidents: z.array(incidentSchema) });
 @Injectable()
 export class IncidentsStore {
   /**
-   * Incidents by fingerprint, once loaded
+   * Incidents by fingerprint, loading or loaded: one load shared by every call, so two calls before the first load
+   * never make two journals
    *
-   * @var {Map<string, IIncident> | undefined}
+   * @var {Promise<Map<string, IIncident>> | undefined}
    */
-  private incidents: Map<string, IIncident> | undefined;
+  private incidents: Promise<Map<string, IIncident>> | undefined;
 
   /**
    * @param {ConfigService<IEnv, true>} configService
@@ -131,9 +132,12 @@ export class IncidentsStore {
    */
   private async load(): Promise<Map<string, IIncident>> {
     if (!this.incidents) {
-      const journal = await readJSONFile(this.path(), journalSchema, { incidents: [] });
-
-      this.incidents = new Map(journal.incidents.map(incident => [incident.fingerprint, incident]));
+      this.incidents = readJSONFile(this.path(), journalSchema, { incidents: [] }).then(
+        journal => new Map(journal.incidents.map(incident => [incident.fingerprint, incident]))
+      );
+      this.incidents.catch(() => {
+        this.incidents = undefined;
+      });
     }
 
     return this.incidents;
@@ -145,7 +149,7 @@ export class IncidentsStore {
    * @returns {Promise<void>}
    */
   private async save(): Promise<void> {
-    await writeJSONFile(this.path(), { incidents: [...(this.incidents?.values() ?? [])] });
+    await writeJSONFile(this.path(), { incidents: [...(await this.load()).values()] });
   }
 
   /**

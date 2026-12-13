@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
  * plist lives outside ~/Library/LaunchAgents, `start` loads it and `stop` unloads it. launchd brings a crashed watcher
  * back. The core of the watcher knows nothing of launchd: this is only its wrapper on macOS.
  *
- * Usage: node scripts/launchd.mjs start | stop | status
+ * Usage: node scripts/launchd.mjs start | stop | status; `pnpm watch:start` builds, then runs `start`
  */
 
 /**
@@ -158,7 +158,7 @@ function isLoaded() {
 }
 
 /**
- * Build, then load the service
+ * Load the service; `pnpm watch:start` builds before it
  *
  * @returns {void}
  */
@@ -169,18 +169,8 @@ function start() {
     return;
   }
 
-  /** The package manager that runs this script, by its own path: `pnpm watch:start` sets it */
-  const packageManager = process.env.npm_execpath;
-
-  if (!packageManager) {
-    console.error('watcher: run it as `pnpm watch:start`');
-    process.exit(1);
-  }
-
-  const build = spawnSync(process.execPath, [packageManager, '--silent', 'build'], { cwd: ROOT, stdio: 'inherit' });
-
-  if (build.status !== 0) {
-    console.error('watcher: the build failed, not started');
+  if (!existsSync(join(ROOT, 'dist', 'main.js'))) {
+    console.error('watcher: dist/main.js is missing — run it as `pnpm watch:start`, which builds first');
     process.exit(1);
   }
 

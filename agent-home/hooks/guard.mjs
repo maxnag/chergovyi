@@ -1,5 +1,5 @@
 import { realpathSync } from 'node:fs';
-import { basename, isAbsolute, relative, resolve, sep } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 
 /**
  * PreToolUse hook of the on-call agent: the second wall behind its permissions. The agent reads untrusted log text,
@@ -76,7 +76,35 @@ function rootOf(cwd) {
 }
 
 /**
- * Whether a path lies inside the root, after links are resolved; a path that does not exist is judged by its words
+ * A path with its links resolved; for a path that does not exist, the nearest folder above it that exists is resolved
+ * and the rest is added to it, so a missing file is judged by where it would be
+ *
+ * @param {string} full
+ *
+ * @returns {string}
+ */
+function realOf(full) {
+  const rest = [];
+  let current = full;
+
+  for (;;) {
+    try {
+      return join(realpathSync(current), ...rest);
+    } catch {
+      const parent = dirname(current);
+
+      if (parent === current) {
+        return full;
+      }
+
+      rest.unshift(basename(current));
+      current = parent;
+    }
+  }
+}
+
+/**
+ * Whether a path lies inside the root, after links are resolved
  *
  * @param {string} root
  * @param {string} path
@@ -84,15 +112,7 @@ function rootOf(cwd) {
  * @returns {boolean}
  */
 function isInside(root, path) {
-  let full = resolve(root, path);
-
-  try {
-    full = realpathSync(full);
-  } catch {
-    /** A missing path cannot be read; its words still must stay inside */
-  }
-
-  const inside = relative(root, full);
+  const inside = relative(root, realOf(resolve(root, path)));
 
   return inside === '' || (!inside.startsWith(`..${sep}`) && inside !== '..' && !isAbsolute(inside));
 }

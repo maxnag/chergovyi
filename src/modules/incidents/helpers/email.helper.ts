@@ -45,7 +45,7 @@ function isEmail(word: string): boolean {
   const at = word.indexOf('@');
   const lastDot = word.lastIndexOf('.');
 
-  return at > 0 && at === word.lastIndexOf('@') && lastDot > at + 1 && lastDot < word.length - 1;
+  return at > 0 && at === word.lastIndexOf('@') && lastDot > at + 1 && lastDot < word.length - 1 && !word.includes('://');
 }
 
 /**

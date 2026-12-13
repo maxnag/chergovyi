@@ -1,0 +1,144 @@
+import { readFile, rm } from 'node:fs/promises';
+import { join } from 'node:path';
+
+import { createMock } from '@golevelup/ts-vitest';
+import { ConfigService } from '@nestjs/config';
+import { Test, type TestingModule } from '@nestjs/testing';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+
+import { configByKey } from '../../../../test/helpers/config.helper.js';
+import { temporaryFolder } from '../../../../test/helpers/temporary-folder.helper.js';
+import { IncidentKindEnum } from '../enums/incident-kind.enum.js';
+import type { IObservation } from '../interfaces/observation.interface.js';
+import { IncidentsStore } from './incidents.store.js';
+
+/**
+ * An error line of a fictional target
+ *
+ * @param {Partial<IObservation>} changes
+ *
+ * @returns {IObservation}
+ */
+function observation(changes: Partial<IObservation> = {}): IObservation {
+  return {
+    targetName: 'shop',
+    kind: IncidentKindEnum.LOG,
+    service: 'api',
+    context: 'OrderService',
+    message: 'Order 1 failed for olena@example.com',
+    requestId: 'r-1',
+    seenAt: new Date('2026-01-01T10:00:00.000Z'),
+    ...changes
+  };
+}
+
+describe('IncidentsStore (unit)', () => {
+  let moduleFixture: TestingModule;
+  let subjectUnderTest: IncidentsStore;
+  let stateDir: string;
+
+  beforeEach(async () => {
+    stateDir = await temporaryFolder('incidents');
+
+    const configService = createMock<ConfigService>();
+
+    configService.get.mockImplementation(configByKey({ CHERGOVYI_STATE_DIR: stateDir }));
+    moduleFixture = await Test.createTestingModule({
+      providers: [IncidentsStore, { provide: ConfigService, useValue: configService }]
+    }).compile();
+    subjectUnderTest = moduleFixture.get(IncidentsStore);
+  });
+
+  afterEach(async () => {
+    await moduleFixture.close();
+    await rm(stateDir, { recursive: true, force: true });
+  });
+
+  it('should be defined', () => {
+    expect(subjectUnderTest).toBeDefined();
+  });
+
+  describe('create', () => {
+    it('should record a new incident with a masked sample', async () => {
+      const { incident, isNew, reopened } = await subjectUnderTest.create(observation());
+
+      expect(isNew).toBe(true);
+      expect(reopened).toBe(false);
+      expect(incident).toMatchObject({ count: 1, sample: 'Order 1 failed for [email]', requestIds: ['r-1'], triageAttempts: 0 });
+    });
+
+    it('should count a repeat, keep the first sample and the newest time', async () => {
+      await subjectUnderTest.create(observation());
+
+      const { incident, isNew } = await subjectUnderTest.create(
+        observation({ message: 'Order 2 failed for taras@example.com', requestId: 'r-2', seenAt: new Date('2026-01-01T11:00:00.000Z') })
+      );
+
+      expect(isNew).toBe(false);
+      expect(incident).toMatchObject({ count: 2, sample: 'Order 1 failed for [email]', lastSeenAt: '2026-01-01T11:00:00.000Z' });
+      expect(incident.requestIds).toEqual(['r-1', 'r-2']);
+    });
+
+    it('should keep the last five request ids', async () => {
+      let last;
+
+      for (let index = 1; index <= 7; index += 1) {
+        last = await subjectUnderTest.create(observation({ requestId: `r-${index}` }));
+      }
+
+      expect(last?.incident.requestIds).toEqual(['r-3', 'r-4', 'r-5', 'r-6', 'r-7']);
+    });
+
+    it('should reopen a resolved incident', async () => {
+      const { incident } = await subjectUnderTest.create(observation());
+
+      await subjectUnderTest.update(incident.fingerprint, { resolvedAt: '2026-01-01T10:30:00.000Z' });
+
+      const again = await subjectUnderTest.create(observation());
+
+      expect(again.reopened).toBe(true);
+      expect(again.incident.resolvedAt).toBeUndefined();
+    });
+
+    it('should keep the newest text of a problem of the whole target', async () => {
+      const down = (message: string): IObservation =>
+        observation({ kind: IncidentKindEnum.TARGET_DOWN, service: 'target_down', context: undefined, message });
+
+      await subjectUnderTest.create(down('connect ECONNREFUSED'));
+
+      const { incident } = await subjectUnderTest.create(down('HTTP 503'));
+
+      expect(incident.sample).toBe('HTTP 503');
+    });
+
+    it('should save the journal in the state folder', async () => {
+      await subjectUnderTest.create(observation());
+
+      const saved = JSON.parse(await readFile(join(stateDir, 'incidents.json'), 'utf8')) as { incidents: unknown[] };
+
+      expect(saved.incidents).toHaveLength(1);
+    });
+  });
+
+  describe('first load', () => {
+    it('should keep an incident recorded while another call loads the journal', async () => {
+      const [{ incident }] = await Promise.all([subjectUnderTest.create(observation()), subjectUnderTest.findAll()]);
+
+      expect((await subjectUnderTest.findAll()).map(known => known.fingerprint)).toEqual([incident.fingerprint]);
+    });
+  });
+
+  describe('update', () => {
+    it('should change the fields and keep the fingerprint', async () => {
+      const { incident } = await subjectUnderTest.create(observation());
+      const updated = await subjectUnderTest.update(incident.fingerprint, { verdict: undefined, ticketId: 'SHOP-1', fingerprint: 'other' });
+
+      expect(updated).toMatchObject({ ticketId: 'SHOP-1', fingerprint: incident.fingerprint });
+      expect(await subjectUnderTest.findAll()).toHaveLength(1);
+    });
+
+    it('should refuse an unknown incident', async () => {
+      await expect(subjectUnderTest.update('nope', {})).rejects.toThrow('No incident nope');
+    });
+  });
+});
