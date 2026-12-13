@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.5.0](https://github.com/maxnag/chergovyi/compare/v0.4.0...v0.5.0) (2026-12-13)
+
+
+### Features
+
+* **fix:** check the base first and repeat fixes that did not finish ([#15](https://github.com/maxnag/chergovyi/issues/15)) ([7fa1c23](https://github.com/maxnag/chergovyi/commit/7fa1c2359feea4bf234d9997ee4986de90996823))
+
 ## [0.4.0](https://github.com/maxnag/chergovyi/compare/v0.3.1...v0.4.0) (2026-12-13)
 
 
