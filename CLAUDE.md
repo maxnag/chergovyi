@@ -83,8 +83,9 @@ live in a temporary folder, the prompt of the sorting agent is guarded by a snap
 - A deployment has no agent. In the folder of the project the watcher only fetches, stashes the owner's changes
   (`stash push --include-untracked`) and moves `HEAD` detached to a commit of a release tag on `origin/<baseBranch>`
   (`ProjectCopyService`): no `reset`, `clean`, `stash drop`, branch move or deletion. A release that changes
-  `fix.ownerPaths`, or a lock file without `deploy.install`, waits for the owner (`deploy-gate.helper.ts`). After a
-  rollback deployments of the target stop until `pnpm deploy:resume`; the watcher never resumes them itself.
+  `fix.ownerPaths`, or a lock file without `deploy.install`, waits for the owner (`deploy-gate.helper.ts`); a
+  `package.json` that changes only its `version` does not count. After a rollback deployments of the target stop until
+  `pnpm deploy:resume`; the watcher never resumes them itself.
 - A task never names its runner, tools or schema format: it asks `AgentRunnersService.forTask()`, and the runner checks
   the answer by the task's Zod schema. Every runner passes the shared suite `test/agent-runner.contract.ts`.
 - The agent gets one way to sign in (the subscription before an API key) and a short list of machine variables, never

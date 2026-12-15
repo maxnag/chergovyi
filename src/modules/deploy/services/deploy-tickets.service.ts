@@ -45,13 +45,37 @@ export class DeployTicketsService {
    *
    * @param {ITarget} target
    * @param {readonly ITicketedIncident[]} incidents
-   * @param {string} reason Masked
+   * @param {string} reason Masked; names the release and what in it waits for the owner
    *
    * @returns {Promise<void>}
    */
   async askOwner(target: ITarget, incidents: readonly ITicketedIncident[], reason: string): Promise<void> {
     for (const incident of incidents) {
-      await this.ownerHandoffService.askOwner(target, incident, `its release is not deployed by itself: ${reason}`);
+      await this.ownerHandoffService.askOwner(target, incident, reason);
+    }
+  }
+
+  /**
+   * A release passed the gate after a refusal: the tickets of its fixes lose the tag needs-owner
+   *
+   * @param {ITarget} target
+   * @param {readonly ITicketedIncident[]} incidents
+   *
+   * @returns {Promise<void>}
+   */
+  async clearOwnerHold(target: ITarget, incidents: readonly ITicketedIncident[]): Promise<void> {
+    const { needsOwner } = target.youTrack.tags;
+
+    if (!needsOwner) {
+      return;
+    }
+
+    for (const incident of incidents) {
+      try {
+        await this.youTrackClient.removeTag(incident.ticketId, needsOwner);
+      } catch (error) {
+        this.logger.warn({ message: 'Ticket update failed', ticket_id: incident.ticketId, error_message: (error as Error).message });
+      }
     }
   }
 

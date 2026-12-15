@@ -3,6 +3,7 @@ import { ConfigService } from '@nestjs/config';
 
 import { compareVersions, versionOf } from '../../../common/helpers/version.helper.js';
 import type { IEnv } from '../../../config/env.schema.js';
+import { matchesAny } from '../../fix/helpers/diff-gate.helper.js';
 import { HealthChecker } from '../../health/services/health.checker.js';
 import { FixStatusEnum } from '../../incidents/enums/fix-status.enum.js';
 import { sanitize } from '../../incidents/helpers/sanitize.helper.js';
@@ -11,7 +12,7 @@ import { IncidentsStore } from '../../incidents/services/incidents.store.js';
 import { LimitsService } from '../../limits/services/limits.service.js';
 import type { ITarget } from '../../targets/schemas/target.schema.js';
 import { DeployStatusEnum } from '../enums/deploy-status.enum.js';
-import { deployRefusalOf } from '../helpers/deploy-gate.helper.js';
+import { VERSIONED_MANIFEST_PATHS, deployRefusalOf, isVersionBump } from '../helpers/deploy-gate.helper.js';
 import { carriesMerge, newestReleaseBefore, newestReleaseWithFix } from '../helpers/release-tag.helper.js';
 import type { IDeployStepResult } from '../interfaces/deploy-step-result.interface.js';
 import type { IReleaseTag } from '../interfaces/release-tag.interface.js';
@@ -44,6 +45,14 @@ const RESTARTING: ReadonlySet<DeployStatusEnum> = new Set([DeployStatusEnum.DEPL
 const ROLLED_BACK_FROM: ReadonlySet<FixStatusEnum> = new Set([FixStatusEnum.MERGED, FixStatusEnum.DEPLOYED]);
 
 /**
+ * Statuses of a merged fix that waits for its release: merged, or held for the owner by a refused release. A fix gets
+ * `needs_owner` after its merge only from a refused release, so the gate is checked again on every pass
+ *
+ * @type {ReadonlySet<FixStatusEnum>}
+ */
+const WAITING_FOR_RELEASE: ReadonlySet<FixStatusEnum> = new Set([FixStatusEnum.MERGED, FixStatusEnum.NEEDS_OWNER]);
+
+/**
  * A merged fix that waits for its release
  */
 interface IMergedIncident extends ITicketedIncident {
@@ -62,7 +71,8 @@ interface IMergedIncident extends ITicketedIncident {
  * - a merged fix waits for a tag of `deploy.tagPattern` on `origin/<baseBranch>` made not earlier than its merge; the
  *   newest such tag is deployed, with everything it carries;
  * - a release that changes the owner's files (migrations), or a lock of dependencies without `deploy.install`, waits
- *   for the owner; changes of the folder go into a stash first;
+ *   for the owner, a manifest that changes only its version aside; the gate is checked again on every pass, the owner
+ *   hears only a new reason; changes of the folder go into a stash first;
  * - the start phase lasts `DEPLOY_START_WATCH_MS` from the first passed health; a start without health within
  *   `DEPLOY_START_TIMEOUT_MS`, or failing health `HEALTH_FAILURES_TO_ALERT` times in a row, rolls the release back and
  *   stops deployments of the target until `pnpm deploy:resume`;
@@ -227,8 +237,8 @@ export class DeployScheduler implements OnApplicationShutdown {
       (incident): incident is IMergedIncident =>
         incident.targetName === target.name &&
         Boolean(incident.ticketId) &&
-        incident.fix?.status === FixStatusEnum.MERGED &&
-        Boolean(incident.fix.mergedAt)
+        Boolean(incident.fix?.mergedAt) &&
+        WAITING_FOR_RELEASE.has((incident.fix as NonNullable<IIncident['fix']>).status)
     );
 
     if (waiting.length === 0) {
@@ -254,19 +264,26 @@ export class DeployScheduler implements OnApplicationShutdown {
     const running = tags.find(tag => tag.commit === head.commit);
 
     if (running && compareVersions(release.version, running.version) <= 0) {
+      await this.releaseOwnerHold(target, fixes);
       await this.markAlreadyRunning(target, release, running, fixes);
 
       return;
     }
 
+    const changed = await this.projectCopyService.findChangedFiles(target, head.commit, release.commit);
     const refusal = deployRefusalOf(
-      await this.projectCopyService.findChangedFiles(target, head.commit, release.commit),
+      await this.withoutVersionBumps(target, head.commit, release.commit, changed),
       target.fix?.ownerPaths ?? [],
       (target.deploy?.install.length ?? 0) > 0
     );
+    const folderVersion = running?.tag ?? head.branch ?? head.commit.slice(0, SHORT_COMMIT);
 
     if (refusal) {
-      await this.refuse(target, fixes, refusal);
+      await this.refuse(
+        target,
+        fixes,
+        `merged, but ${release.tag} is not deployed by itself: compared with ${folderVersion} in the folder, ${refusal}`
+      );
 
       return;
     }
@@ -279,11 +296,17 @@ export class DeployScheduler implements OnApplicationShutdown {
       try {
         await this.projectCopyService.stash(target, stash.message);
       } catch (error) {
-        await this.refuse(target, fixes, `the changes of the folder could not be stashed: ${(error as Error).message}`);
+        await this.refuse(
+          target,
+          fixes,
+          `merged, but ${release.tag} is not deployed by itself: the changes of the folder could not be stashed: ${(error as Error).message}`
+        );
 
         return;
       }
     }
+
+    await this.releaseOwnerHold(target, fixes);
 
     const rollbackTo = running ?? newestReleaseBefore(tags, release.version);
     const record = await this.deploysStore.save({
@@ -553,13 +576,72 @@ export class DeployScheduler implements OnApplicationShutdown {
    */
   private async refuse(target: ITarget, fixes: readonly IMergedIncident[], reason: string): Promise<void> {
     const masked = sanitize(reason);
+    const told = fixes.filter(incident => incident.fix.status !== FixStatusEnum.NEEDS_OWNER || incident.fix.reason !== masked);
 
-    for (const incident of fixes) {
+    if (told.length === 0) {
+      this.logger.debug({ message: 'Deployment still refused', target: target.name, waiting: fixes.length });
+
+      return;
+    }
+
+    for (const incident of told) {
       await this.incidentsStore.updateFix(incident.fingerprint, { status: FixStatusEnum.NEEDS_OWNER, reason: masked });
     }
 
     this.logger.log({ message: 'Deployment refused', target: target.name, reason: masked });
-    await this.deployTicketsService.askOwner(target, fixes, masked);
+    await this.deployTicketsService.askOwner(target, told, masked);
+  }
+
+  /**
+   * The release passed the gate: the fixes a refused release held for the owner are merged again, their tickets lose
+   * the tag needs-owner
+   *
+   * @param {ITarget} target
+   * @param {readonly IMergedIncident[]} fixes
+   *
+   * @returns {Promise<void>}
+   */
+  private async releaseOwnerHold(target: ITarget, fixes: readonly IMergedIncident[]): Promise<void> {
+    const held = fixes.filter(incident => incident.fix.status === FixStatusEnum.NEEDS_OWNER);
+
+    if (held.length === 0) {
+      return;
+    }
+
+    for (const incident of held) {
+      await this.incidentsStore.updateFix(incident.fingerprint, { status: FixStatusEnum.MERGED });
+    }
+
+    await this.deployTicketsService.clearOwnerHold(target, held);
+  }
+
+  /**
+   * Changed files without the manifests whose only change is their version: a release tool raises it in every release
+   *
+   * @param {ITarget} target
+   * @param {string} from Commit of the folder
+   * @param {string} to Commit of the release
+   * @param {readonly string[]} paths
+   *
+   * @returns {Promise<string[]>}
+   */
+  private async withoutVersionBumps(target: ITarget, from: string, to: string, paths: readonly string[]): Promise<string[]> {
+    const bumps = await Promise.all(
+      paths.map(async path => {
+        if (!matchesAny(path, VERSIONED_MANIFEST_PATHS)) {
+          return false;
+        }
+
+        const [before, after] = await Promise.all([
+          this.projectCopyService.readFileAt(target, from, path),
+          this.projectCopyService.readFileAt(target, to, path)
+        ]);
+
+        return isVersionBump(before, after);
+      })
+    );
+
+    return paths.filter((_, index) => !bumps[index]);
   }
 
   /**

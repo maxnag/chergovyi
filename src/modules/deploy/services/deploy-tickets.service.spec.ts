@@ -82,14 +82,42 @@ describe('DeployTicketsService (unit)', () => {
   });
 
   it('should hand every fix of a refused release to the owner with the reason', async () => {
-    await subjectUnderTest.askOwner(target, incidents, 'the release changes a migration');
+    await subjectUnderTest.askOwner(target, incidents, 'merged, but v1.3.0 is not deployed by itself: it changes a migration');
 
     expect(ownerHandoffService.askOwner).toHaveBeenCalledTimes(2);
     expect(ownerHandoffService.askOwner).toHaveBeenCalledWith(
       target,
       incidents[0],
-      'its release is not deployed by itself: the release changes a migration'
+      'merged, but v1.3.0 is not deployed by itself: it changes a migration'
     );
+  });
+
+  describe('clearOwnerHold', () => {
+    it('should take the tag needs-owner off every ticket, without a message', async () => {
+      await subjectUnderTest.clearOwnerHold(target, incidents);
+
+      expect(youTrackClient.removeTag.mock.calls).toEqual([
+        ['SHOP-1', '6-4'],
+        ['SHOP-2', '6-4']
+      ]);
+      expect(telegramNotifier.send).not.toHaveBeenCalled();
+    });
+
+    it('should go on with the other tickets when the tracker fails', async () => {
+      youTrackClient.removeTag.mockRejectedValueOnce(new Error('YouTrack answered 503'));
+
+      await subjectUnderTest.clearOwnerHold(target, incidents);
+
+      expect(youTrackClient.removeTag).toHaveBeenCalledTimes(2);
+    });
+
+    it('should do nothing when the target has no tag needs-owner', async () => {
+      const withoutTag = { ...target, youTrack: { ...target.youTrack, tags: { ...target.youTrack.tags, needsOwner: undefined } } };
+
+      await subjectUnderTest.clearOwnerHold(withoutTag, incidents);
+
+      expect(youTrackClient.removeTag).not.toHaveBeenCalled();
+    });
   });
 
   describe('reportStarted', () => {

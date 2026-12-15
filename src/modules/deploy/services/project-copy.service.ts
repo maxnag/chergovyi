@@ -151,6 +151,32 @@ export class ProjectCopyService {
   }
 
   /**
+   * Text of a file in a commit; nothing when the commit has no such file
+   *
+   * @param {ITarget} target
+   * @param {string} commit Full commit id
+   * @param {string} path Relative to the repository, as git names it
+   *
+   * @throws {Error} When it is not a commit id
+   *
+   * @returns {Promise<string | undefined>}
+   */
+  async readFileAt(target: ITarget, commit: string, path: string): Promise<string | undefined> {
+    if (!COMMIT_ID.test(commit)) {
+      throw new Error(`${commit} is not a commit id`);
+    }
+
+    const result = await runCommand({
+      argv: ['git', 'show', `${commit}:${path}`],
+      cwd: target.repositoryPath,
+      timeoutMs: this.timeoutMs(),
+      env: this.environment()
+    });
+
+    return result.code === 0 ? result.stdout : undefined;
+  }
+
+  /**
    * Move `HEAD` of the folder to a commit, detached: the branch it stood on stays as it is
    *
    * @param {ITarget} target

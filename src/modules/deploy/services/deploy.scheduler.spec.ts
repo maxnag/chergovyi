@@ -15,6 +15,7 @@ import { HealthChecker } from '../../health/services/health.checker.js';
 import type { IIncident } from '../../incidents/schemas/incident.schema.js';
 import { IncidentsStore } from '../../incidents/services/incidents.store.js';
 import { LimitsService } from '../../limits/services/limits.service.js';
+import type { ITarget } from '../../targets/schemas/target.schema.js';
 import type { IReleaseTag } from '../interfaces/release-tag.interface.js';
 import type { IDeployRecord } from '../schemas/deploy-record.schema.js';
 import { DeployTicketsService } from './deploy-tickets.service.js';
@@ -46,6 +47,30 @@ const TAGS: readonly IReleaseTag[] = [
  * @type {number}
  */
 const WATCH_MS = 900_000;
+
+/**
+ * Text of a manifest of the fictional package of the database
+ *
+ * @param {string} version
+ * @param {string} pg Version of its dependency
+ *
+ * @returns {string}
+ */
+function manifestOf(version: string, pg = '8.0.0'): string {
+  return `${JSON.stringify({ name: '@shop/db', version, dependencies: { pg } }, null, 2)}\n`;
+}
+
+/**
+ * The reason of a refused v1.3.0 over the folder
+ *
+ * @param {string} folder How the version in the folder is named
+ * @param {string} files
+ *
+ * @returns {string}
+ */
+function refusalOf(folder: string, files: string): string {
+  return `merged, but v1.3.0 is not deployed by itself: compared with ${folder} in the folder, it changes files of fix.ownerPaths, such as migrations: ${files}`;
+}
 
 /**
  * An incident of the target with a ticket and a fix
@@ -209,6 +234,14 @@ describe('DeployScheduler (unit)', () => {
       expect(projectCopyService.fetchTags).not.toHaveBeenCalled();
     });
 
+    it('should not fetch for a fix that waits for the owner before its merge', async () => {
+      await journals([withFix('f1', { status: 'needs_owner' as never, mergedAt: undefined })]);
+
+      await step();
+
+      expect(projectCopyService.fetchTags).not.toHaveBeenCalled();
+    });
+
     it('should leave alone a target without deploy', async () => {
       await journals([withFix('f1', {})]);
 
@@ -350,14 +383,11 @@ describe('DeployScheduler (unit)', () => {
       await step();
 
       expect(deployRunner.processVersion).not.toHaveBeenCalled();
-      expect(await fixOf('f1')).toMatchObject({
-        status: 'needs_owner',
-        reason: 'the release changes files only the owner changes, such as migrations: src/migrations/0007-total.ts'
-      });
+      expect(await fixOf('f1')).toMatchObject({ status: 'needs_owner', reason: refusalOf('v1.2.0', 'src/migrations/0007-total.ts') });
       expect(deployTicketsService.askOwner).toHaveBeenCalledWith(
         target,
         [expect.objectContaining({ ticketId: 'SHOP-f1' })],
-        'the release changes files only the owner changes, such as migrations: src/migrations/0007-total.ts'
+        refusalOf('v1.2.0', 'src/migrations/0007-total.ts')
       );
       expect(await deploysStore.findOne('shop')).toBeUndefined();
     });
@@ -392,8 +422,101 @@ describe('DeployScheduler (unit)', () => {
 
       expect(deployRunner.processVersion).not.toHaveBeenCalled();
       expect((await fixOf('f1'))?.reason).toBe(
-        'the changes of the folder could not be stashed: git stash ended with code 1: a merge is in progress'
+        'merged, but v1.3.0 is not deployed by itself: the changes of the folder could not be stashed: git stash ended with code 1: a merge is in progress'
       );
+    });
+  });
+
+  describe('a manifest that changes only its version', () => {
+    const withDatabase: ITarget = {
+      ...target,
+      fix: { ...(target.fix as NonNullable<ITarget['fix']>), ownerPaths: ['packages/db/**'] }
+    };
+
+    beforeEach(() => {
+      projectCopyService.readFileAt.mockImplementation(async (_target, commit) =>
+        Promise.resolve(commit === COMMITS.v130 ? manifestOf('1.3.0') : manifestOf('1.2.0'))
+      );
+    });
+
+    it('should deploy a release whose manifest under fix.ownerPaths changes only its version', async () => {
+      await journals([withFix('f1', {})]);
+      projectCopyService.findChangedFiles.mockResolvedValue(['packages/db/package.json', 'src/order.service.ts']);
+
+      await step(withDatabase);
+
+      expect(deployedRefs()).toEqual(['v1.3.0']);
+      expect(projectCopyService.readFileAt.mock.calls.map(([, commit, path]) => [commit, path])).toEqual([
+        [COMMITS.v120, 'packages/db/package.json'],
+        [COMMITS.v130, 'packages/db/package.json']
+      ]);
+      expect(deployTicketsService.askOwner).not.toHaveBeenCalled();
+    });
+
+    it('should refuse a manifest under fix.ownerPaths with another change, naming the branch of the folder', async () => {
+      await journals([withFix('f1', {})]);
+      projectCopyService.findHead.mockResolvedValue({ commit: COMMITS.other, branch: 'fix/shop-1' });
+      projectCopyService.findChangedFiles.mockResolvedValue(['packages/db/package.json']);
+      projectCopyService.readFileAt.mockImplementation(async (_target, commit) =>
+        Promise.resolve(commit === COMMITS.v130 ? manifestOf('1.3.0', '9.0.0') : manifestOf('1.2.0'))
+      );
+
+      await step(withDatabase);
+
+      expect(deployRunner.processVersion).not.toHaveBeenCalled();
+      expect((await fixOf('f1'))?.reason).toBe(refusalOf('fix/shop-1', 'packages/db/package.json'));
+    });
+
+    it('should refuse a manifest that a release adds under fix.ownerPaths', async () => {
+      await journals([withFix('f1', {})]);
+      projectCopyService.findChangedFiles.mockResolvedValue(['packages/db/package.json']);
+      projectCopyService.readFileAt.mockImplementation(async (_target, commit) =>
+        Promise.resolve(commit === COMMITS.v130 ? manifestOf('1.3.0') : undefined)
+      );
+
+      await step(withDatabase);
+
+      expect((await fixOf('f1'))?.status).toBe('needs_owner');
+    });
+  });
+
+  describe('a fix a refused release holds for the owner', () => {
+    it('should check the gate again and deploy once it passes, taking needs-owner off the ticket', async () => {
+      await journals([withFix('f1', { status: 'needs_owner' as never, reason: refusalOf('v1.2.0', 'src/migrations/0007-total.ts') })]);
+
+      await step();
+
+      expect(deployedRefs()).toEqual(['v1.3.0']);
+      expect((await fixOf('f1'))?.status).toBe('deployed');
+      expect(deployTicketsService.clearOwnerHold).toHaveBeenCalledWith(target, [expect.objectContaining({ ticketId: 'SHOP-f1' })]);
+      expect(deployTicketsService.askOwner).not.toHaveBeenCalled();
+    });
+
+    it('should not tell the owner the same refusal again, and tell a new one', async () => {
+      await journals([withFix('f1', {})]);
+      projectCopyService.findChangedFiles.mockResolvedValue(['src/migrations/0007-total.ts']);
+
+      await step();
+      await step();
+
+      expect(deployTicketsService.askOwner).toHaveBeenCalledTimes(1);
+
+      projectCopyService.findChangedFiles.mockResolvedValue(['src/migrations/0008-tax.ts']);
+      await step();
+
+      expect(deployTicketsService.askOwner).toHaveBeenCalledTimes(2);
+      expect((await fixOf('f1'))?.reason).toBe(refusalOf('v1.2.0', 'src/migrations/0008-tax.ts'));
+      expect(deployTicketsService.clearOwnerHold).not.toHaveBeenCalled();
+    });
+
+    it('should verify a held fix when production already runs its release, taking needs-owner off', async () => {
+      await journals([withFix('f1', { status: 'needs_owner' as never, reason: 'refused' })]);
+      projectCopyService.findHead.mockResolvedValue({ commit: COMMITS.v130 });
+
+      await step();
+
+      expect((await fixOf('f1'))?.status).toBe('verified');
+      expect(deployTicketsService.clearOwnerHold).toHaveBeenCalledWith(target, [expect.objectContaining({ ticketId: 'SHOP-f1' })]);
     });
   });
 
