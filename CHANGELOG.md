@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.0](https://github.com/maxnag/chergovyi/compare/v0.6.0...v0.7.0) (2026-12-15)
+
+
+### Features
+
+* **deploy:** deploy releases with merged fixes and roll them back by health ([#19](https://github.com/maxnag/chergovyi/issues/19)) ([b19d84b](https://github.com/maxnag/chergovyi/commit/b19d84bf67305c3b244cd608b65cdb38d61d5a60))
+
 ## [0.6.0](https://github.com/maxnag/chergovyi/compare/v0.5.0...v0.6.0) (2026-12-15)
 
 

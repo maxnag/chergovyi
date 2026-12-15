@@ -1,6 +1,6 @@
 {
   "name": "chergovyi",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "description": "An on-call agent: watches the logs of a running project, sorts its errors with an LLM and opens tickets",
   "private": true,
   "type": "module",
