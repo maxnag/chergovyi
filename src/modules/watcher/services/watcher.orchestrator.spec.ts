@@ -6,10 +6,13 @@ import { ConfigService } from '@nestjs/config';
 import { Test, type TestingModule } from '@nestjs/testing';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
+import { deployTargetFixture } from '../../../../test/fixtures/deploy-target.fixture.js';
 import { targetFixture } from '../../../../test/fixtures/target.fixture.js';
 import { triageResultFixture } from '../../../../test/fixtures/triage-result.fixture.js';
 import { configByKey } from '../../../../test/helpers/config.helper.js';
 import { temporaryFolder } from '../../../../test/helpers/temporary-folder.helper.js';
+import { DeployTicketsService } from '../../deploy/services/deploy-tickets.service.js';
+import { DeployScheduler } from '../../deploy/services/deploy.scheduler.js';
 import { WorktreeService } from '../../fix/services/worktree.service.js';
 import { HealthChecker } from '../../health/services/health.checker.js';
 import { VerdictEnum } from '../../incidents/enums/verdict.enum.js';
@@ -20,6 +23,7 @@ import { LokiCursorStore } from '../../loki/services/loki-cursor.store.js';
 import { LokiClient } from '../../loki/services/loki.client.js';
 import { TelegramNotifier } from '../../notify/services/telegram.notifier.js';
 import { PreflightService } from '../../preflight/services/preflight.service.js';
+import type { ITarget } from '../../targets/schemas/target.schema.js';
 import { DiscoverService } from '../../targets/services/discover.service.js';
 import { YouTrackClient } from '../../tickets/services/you-track.client.js';
 import { TriageAgent } from '../../triage/services/triage.agent.js';
@@ -59,6 +63,9 @@ describe('WatcherOrchestrator (unit)', () => {
   let telegramNotifier: DeepMocked<TelegramNotifier>;
   let fixScheduler: DeepMocked<FixScheduler>;
   let pullRequestWatcher: DeepMocked<PullRequestWatcher>;
+  let deployScheduler: DeepMocked<DeployScheduler>;
+  let deployTicketsService: DeepMocked<DeployTicketsService>;
+  let targets: ITarget[];
   let worktreeService: DeepMocked<WorktreeService>;
   let incidentsStore: IncidentsStore;
 
@@ -111,6 +118,10 @@ describe('WatcherOrchestrator (unit)', () => {
     telegramNotifier.send.mockResolvedValue(undefined);
     fixScheduler = createMock<FixScheduler>();
     pullRequestWatcher = createMock<PullRequestWatcher>();
+    deployScheduler = createMock<DeployScheduler>();
+    deployScheduler.isRestarting.mockResolvedValue(false);
+    deployTicketsService = createMock<DeployTicketsService>();
+    targets = [targetFixture()];
     worktreeService = createMock<WorktreeService>();
     worktreeService.isChangedLocally.mockResolvedValue(false);
 
@@ -126,7 +137,7 @@ describe('WatcherOrchestrator (unit)', () => {
         LimitsService,
         {
           provide: PreflightService,
-          useValue: createMock<PreflightService>({ validateAll: async () => Promise.resolve([targetFixture()]) })
+          useValue: createMock<PreflightService>({ validateAll: async () => Promise.resolve(targets) })
         },
         {
           provide: DiscoverService,
@@ -140,6 +151,8 @@ describe('WatcherOrchestrator (unit)', () => {
         { provide: TelegramNotifier, useValue: telegramNotifier },
         { provide: FixScheduler, useValue: fixScheduler },
         { provide: PullRequestWatcher, useValue: pullRequestWatcher },
+        { provide: DeployScheduler, useValue: deployScheduler },
+        { provide: DeployTicketsService, useValue: deployTicketsService },
         { provide: WorktreeService, useValue: worktreeService },
         { provide: ConfigService, useValue: configService }
       ]
@@ -390,6 +403,89 @@ describe('WatcherOrchestrator (unit)', () => {
       await runPass();
 
       expect(messages().at(-1)).toBe('The target is up again');
+    });
+  });
+
+  describe('deployments', () => {
+    it('should ask for the next step of deployments of the targets at the end of every pass', async () => {
+      await runPass();
+      await runPass();
+
+      expect(deployScheduler.startNext).toHaveBeenCalledTimes(2);
+      expect(deployScheduler.startNext).toHaveBeenCalledWith(targets);
+    });
+
+    it('should not call a target down while a deployment or a rollback restarts it', async () => {
+      targets = [deployTargetFixture()];
+      deployScheduler.isRestarting.mockResolvedValue(true);
+      healthChecker.check.mockResolvedValue({ ok: false, problem: '/health did not answer' });
+
+      await runPass();
+      await runPass();
+
+      expect(healthChecker.check).not.toHaveBeenCalled();
+      expect(await incidentsStore.findAll()).toHaveLength(0);
+      expect(messages()).toEqual([]);
+    });
+
+    it('should count failures anew after the restart: one failure then is not down', async () => {
+      targets = [deployTargetFixture()];
+      healthChecker.check.mockResolvedValue({ ok: false, problem: '/health answered 503' });
+      await runPass();
+      deployScheduler.isRestarting.mockResolvedValueOnce(true);
+      await runPass();
+      await runPass();
+
+      expect(await incidentsStore.findAll()).toHaveLength(0);
+    });
+
+    it('should not ask about a restart for a target without deploy', async () => {
+      await runPass();
+
+      expect(deployScheduler.isRestarting).not.toHaveBeenCalled();
+    });
+
+    it('should keep the version of a line and pass it to the deployments', async () => {
+      lokiClient.findAll.mockResolvedValue([line('Order 1 failed', { version: '1.4.0' })]);
+
+      await runPass();
+
+      expect(deployScheduler.noticeVersion).toHaveBeenCalledWith('shop', '1.4.0');
+      expect((await incidentsStore.findAll())[0]?.lastVersion).toBe('1.4.0');
+    });
+
+    it('should report the return of the error of a verified fix, once', async () => {
+      lokiClient.findAll.mockResolvedValue([line('Order 1 failed', { version: '1.3.0' })]);
+      await runPass();
+
+      const [incident] = await incidentsStore.findAll();
+
+      await incidentsStore.updateFix(incident?.fingerprint ?? '', { status: 'verified' as never, deployedVersion: '1.4.0' });
+      lokiClient.findAll.mockResolvedValue([
+        line('Order 1 failed', { key: 'k2', version: '1.4.0' }),
+        line('Order 1 failed', { key: 'k3', version: '1.4.0' })
+      ]);
+      await runPass();
+
+      expect(deployTicketsService.reportReturn).toHaveBeenCalledTimes(1);
+
+      const [reportedTarget, reported] = deployTicketsService.reportReturn.mock.calls[0] ?? [];
+
+      expect(reportedTarget).toBe(targets[0]);
+      expect(reported).toMatchObject({ ticketId: 'SHOP-1', fix: { status: 'returned', returnedVersion: '1.4.0' } });
+    });
+
+    it('should not report a line of an older version as a return', async () => {
+      lokiClient.findAll.mockResolvedValue([line('Order 1 failed', { version: '1.3.0' })]);
+      await runPass();
+
+      const [incident] = await incidentsStore.findAll();
+
+      await incidentsStore.updateFix(incident?.fingerprint ?? '', { status: 'verified' as never, deployedVersion: '1.4.0' });
+      lokiClient.findAll.mockResolvedValue([line('Order 1 failed', { key: 'k2', version: '1.3.0' })]);
+      await runPass();
+
+      expect(deployTicketsService.reportReturn).not.toHaveBeenCalled();
     });
   });
 

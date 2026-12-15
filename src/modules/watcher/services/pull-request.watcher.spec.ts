@@ -6,6 +6,7 @@ import { ConfigService } from '@nestjs/config';
 import { Test, type TestingModule } from '@nestjs/testing';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { DEPLOY_SETTINGS, DEPLOY_TAGS } from '../../../../test/fixtures/deploy-target.fixture.js';
 import { FIX_SETTINGS } from '../../../../test/fixtures/fix-context.fixture.js';
 import { incidentFixture } from '../../../../test/fixtures/incident.fixture.js';
 import { targetFixture } from '../../../../test/fixtures/target.fixture.js';
@@ -41,6 +42,12 @@ const TARGETS = [
     name: 'blog',
     youTrack: { project: 'BLOG', tags: { autofix: '6-1', codeBug: '6-2', unknown: '6-3', needsOwner: '6-4' } },
     fix: FIX_SETTINGS
+  }),
+  targetFixture('/srv/cart', {
+    name: 'cart',
+    youTrack: { project: 'CART', tags: DEPLOY_TAGS },
+    fix: { ...FIX_SETTINGS, pullRequest: {} },
+    deploy: DEPLOY_SETTINGS
   })
 ];
 
@@ -248,6 +255,29 @@ describe('PullRequestWatcher (unit)', () => {
       expect(telegramNotifier.send).toHaveBeenCalledWith(
         'shop',
         'Fix of SHOP-f1 is merged: pull request #7\nhttps://tracker.example/issue/SHOP-f1'
+      );
+    });
+
+    it('should record a merge of a target that deploys and leave the ticket for its release, not Done', async () => {
+      await journal([withFix('f1', { status: 'pull_request' as never, pullRequest: { number: 7, url: 'u' } }, 'cart')]);
+      gitHubClient.findPullRequest.mockResolvedValue({
+        number: 7,
+        url: 'https://github.com/acme/cart/pull/7',
+        isOpen: false,
+        mergedAt: '2026-01-02T10:00:00Z'
+      });
+
+      await pollAndWait();
+
+      expect(await fixOf('f1')).toMatchObject({ status: 'merged', mergedAt: '2026-01-02T10:00:00Z' });
+      expect(youTrackClient.createComment).toHaveBeenCalledWith(
+        'SHOP-f1',
+        'Pull request #7 is merged (2026-01-02T10:00:00Z). The fix waits for a release to be deployed.'
+      );
+      expect(youTrackClient.updateStage).not.toHaveBeenCalled();
+      expect(telegramNotifier.send).toHaveBeenCalledWith(
+        'cart',
+        'Fix of SHOP-f1 is merged: pull request #7; it waits for a release\nhttps://tracker.example/issue/SHOP-f1'
       );
     });
 

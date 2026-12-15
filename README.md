@@ -5,7 +5,9 @@ project's logs in Loki and its health endpoint, groups the errors by fingerprint
 [Claude Code](https://claude.com/claude-code) sort each new one, opens a YouTrack ticket for a defect in the code, and
 tells you in Telegram. For a project that allows it, it also fixes a defect: a plan, a change in a worktree of its
 own, the checks of the project, and a commit on a branch of its own — kept local for your review, or pushed as a pull
-request on GitHub that it follows until you merge it.
+request on GitHub that it follows until you merge it. Once a release carries the merged fix, it can deploy that
+release into the folder of the project, watch its start, roll it back when it does not come up, and reopen the ticket
+when the error comes back.
 
 What it decides for each new error:
 
@@ -27,7 +29,8 @@ Repeats of a known error add to its count and, at most once an hour, a comment o
 - A YouTrack project with a string field `Fingerprint`, a stage field (`Stage` by default) and three tags: autofix,
   code bug, unknown. For fixes also the stage values `Develop` and `Review`, a needs-owner tag and a remote `origin`
   of the project; for pull requests also the stage value `Done`, an `origin` on GitHub reached over SSH, and a
-  fine-grained GitHub token
+  fine-grained GitHub token; for deployments also the stage value `Staging`, a rolled-back tag, tags of releases in
+  `origin` (such as release-please makes) and a `service_version` on every log line
 - A Telegram bot of its own (@BotFather)
 
 ## Setup
@@ -76,8 +79,8 @@ sets the stage `Review` and the needs-owner tag. A defect whose file differs fro
 not pushed) gets no ticket and no fix. Worktrees and branches stay until you remove them.
 
 A fix runs again, up to `FIX_MAX_RUNS_PER_INCIDENT` runs per error, on a new branch: at once after the watcher stopped
-in the middle of it, and after `already_fixed` or `failed` once the error is seen again. A fix that waits for you or is
-committed never runs again by itself.
+in the middle of it, after `already_fixed` or `failed` once the error is seen again, and when the error of a deployed
+fix comes back (see Deployments). A fix that waits for you or is committed never runs again by itself.
 
 The author and the committer of a commit of a fix are `FIX_COMMIT_NAME <FIX_COMMIT_EMAIL>`, without a signature, so
 `git log` shows the fixes of the watcher apart from yours; without `FIX_COMMIT_EMAIL` git takes the author of the
@@ -120,12 +123,52 @@ write and Metadata read; it opens and reads pull requests and is never given to 
 4. The ticket gets the pull request and the stage `Review`; you get a message.
 
 A failed push or request is tried again every `PULL_REQUEST_POLL_MS`; the third failure sends the fix to you. The same
-poll reads the open pull requests: merged — the ticket goes to `Done`; closed without a merge — the fix ended, you
-decide. A merged fix is not deployed: you deploy it.
+poll reads the open pull requests: merged — the ticket goes to `Done`, or with a `deploy` block stays in `Review` and
+waits for its release; closed without a merge — the fix ended, you decide. Without a `deploy` block you deploy a
+merged fix yourself.
 
 The code of the model runs in the CI of the project once the pull request opens, so a project with `pullRequest`
 keeps its CI on pull requests without secrets. Turn on «Automatically delete head branches» in the repository to keep
 GitHub clean; the watcher deletes nothing, on GitHub or in git.
+
+### Deployments
+
+A `deploy` block deploys the releases that carry merged fixes into the folder of the project (`repositoryPath`), where
+the service runs. It needs `pullRequest`: only what you merged reaches production.
+
+```json
+"deploy": {
+  "stop": [["./scripts/service.sh", "stop"]],
+  "install": [["pnpm", "install", "--frozen-lockfile"]],
+  "start": [["./scripts/service.sh", "start"]],
+  "tagPattern": "^v\\d+\\.\\d+\\.\\d+$"
+}
+```
+
+1. A merged fix waits for a tag of `tagPattern` on `origin/<baseBranch>` whose commit is not older than the merge: with
+   release-please, the tag of the release pull request you merged after it. The newest such tag is deployed, with
+   everything it carries, your commits too. A release that carries no fix of the watcher is yours to deploy.
+2. Between the version in the folder and the release, a change of `ownerPaths` (migrations), or of a lock file while
+   `install` is empty, stops the deployment: the fixes wait for you with the reason.
+3. Changes in the folder, changed and untracked files, go into `git stash` as `chergovyi: before v<version> (<branch or
+   commit>)`; ignored files (`.env`, data) stay. The branch the folder stood on stays as it is.
+4. `stop`, then `git switch --detach` to the tag, `install`, `start`. The release must pass health within
+   `DEPLOY_START_TIMEOUT_MS`. Its tickets go to `Staging`; you get «started on v<new> (was v<old>)» and the stash, if
+   there was one.
+5. The start phase lasts `DEPLOY_START_WATCH_MS` from the first passed health. Health failing
+   `HEALTH_FAILURES_TO_ALERT` times in a row, or a start without health, rolls the release back by the same path to the
+   version before it, or to the newest older tag when the folder stood on no release. Its tickets go to `Develop` with
+   the rolled-back tag and the reason, and deployments of the project stop until `pnpm deploy:resume <target>`: the
+   bad release is still in `origin`. When the rollback does not help either, you get a loud message.
+6. The phase passed: the tickets go to `Done`. From then on, without an end, a line of the fixed error in a
+   `service_version` not older than the release opens its ticket again in `Develop`, and the fix runs again. There is no
+   rollback for it, and none for a new error of the new version: it is sorted as usual. A line of an older version is
+   not a return.
+
+When you deploy a newer version yourself in the start phase, the rollback switches off and the watcher keeps checking
+the fixes. While a deployment or a rollback restarts the project, the watcher reports no `target_down`.
+`touch state/PAUSE` stops new deployments; a start phase and a rollback under way go on. Stop the watcher
+(`pnpm watch:stop`) while you work in the folder of the project.
 
 ## Safety
 
@@ -147,6 +190,9 @@ keeps it from acting on one:
 - The agent gets one way to sign in (a subscription before an API key) and no other secret of the watcher.
 - Log texts are masked (e-mail addresses, query strings, tokens, phone numbers) before they reach the agent, a ticket
   or a message; text the agent wrote is also made inert: no images, no HTML, no working links.
+- A deployment is code of the watcher, without an agent. It puts only a tag of a release from `origin` into the folder
+  of the project, runs the commands of its settings like the checks, and keeps your work: a stash, never `reset` or
+  `clean`, and no branch is moved or deleted.
 - At most `AGENT_RUNS_PER_HOUR` sorting runs an hour and `FIX_RUNS_PER_DAY` fixes a day, each run with its own turn,
   budget and time limit. `touch state/PAUSE` stops every run; errors are still recorded.
 

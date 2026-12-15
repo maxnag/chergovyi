@@ -6,7 +6,9 @@ journal, and has Claude Code sort each new incident headless. The agent answers 
 the answer, opens a YouTrack ticket for a defect or an unclear case, and tells the owner through its own Telegram bot.
 For a target with a `fix` block, a `code_bug` with a ticket is then fixed in a worktree of its own: a plan, a change,
 the checks of the target, a commit on a branch of its own. With `fix.pullRequest` the watcher pushes the branch, opens
-a pull request on GitHub and follows it until the owner merges or closes it.
+a pull request on GitHub and follows it until the owner merges or closes it. With a `deploy` block it deploys the
+newest release tag that carries a merged fix into the folder of the project, watches its start phase, rolls it back by
+health, and reopens the ticket when the error of a verified fix comes back in a version with the fix.
 
 ## Commands
 
@@ -17,6 +19,7 @@ pnpm start                 # build, then the watcher in the foreground (.env)
 pnpm dev                   # build, then the watcher with node --watch
 pnpm watch:start | watch:stop | watch:status   # build, then the watcher as a launchd service on a Mac (NODE_ENV=production)
 pnpm telegram:chat-id      # after /start in the bot: print the chat id for TELEGRAM_CHAT_ID
+pnpm deploy:resume <target>   # the owner's command: deployments of a target go on after a rollback
 pnpm lint:fix && pnpm prettier:fix
 pnpm typecheck
 pnpm test
@@ -32,13 +35,15 @@ src/config/                    Zod schema of the environment
 src/modules/targets/           targets file; addresses from a URL or a command of the target
 src/modules/loki/              query_range client and the cursor with its overlap
 src/modules/health/            health check and the tail of the log files
-src/modules/incidents/         fingerprint, masking, the journal state/incidents.json
+src/modules/incidents/         fingerprint, masking, the journal state/incidents.json, the return of a verified fix
 src/modules/limits/            pause file state/PAUSE, sorting runs per hour, fixes per day
 src/modules/agent/             contract of a task and a runner; the runner of each task by its setting
 src/modules/agent/runners/     runners: claude-code (claude -p: own profile, one way to sign in, tools, limits, schema)
 src/modules/triage/            the sorting agent, its prompt and the check of its answer
 src/modules/fix/               fixes: worktree, commit and push, commands of the target, plan and fix agents, diff
                                gate, privacy gate, documentation of libraries, the pipeline of one fix, its pull request
+src/modules/deploy/            deployments: release tags, the gate of migrations and locks, git in the folder of the
+                               project, stop-switch-install-start, the start phase, the rollback, state/deploys.json
 src/modules/github/            GitHub REST: pull requests; owner/repo from the address of origin
 src/modules/tickets/           YouTrack REST: tickets, comments, tags and fields check; ticket text, inert Markdown
 src/modules/notify/            the watcher's Telegram bot, send only
@@ -75,6 +80,11 @@ live in a temporary folder, the prompt of the sorting agent is guarded by a snap
   the fix adds pass the privacy gate (`privacy-gate.helper.ts`) before the push. `GITHUB_TOKEN` lives only in
   `GitHubClient`. Open fixes for `FIX_MAX_OPEN` are counted in the journal (`committed`, `pull_request`); a merge is
   read from GitHub, never from git.
+- A deployment has no agent. In the folder of the project the watcher only fetches, stashes the owner's changes
+  (`stash push --include-untracked`) and moves `HEAD` detached to a commit of a release tag on `origin/<baseBranch>`
+  (`ProjectCopyService`): no `reset`, `clean`, `stash drop`, branch move or deletion. A release that changes
+  `fix.ownerPaths`, or a lock file without `deploy.install`, waits for the owner (`deploy-gate.helper.ts`). After a
+  rollback deployments of the target stop until `pnpm deploy:resume`; the watcher never resumes them itself.
 - A task never names its runner, tools or schema format: it asks `AgentRunnersService.forTask()`, and the runner checks
   the answer by the task's Zod schema. Every runner passes the shared suite `test/agent-runner.contract.ts`.
 - The agent gets one way to sign in (the subscription before an API key) and a short list of machine variables, never
@@ -84,5 +94,6 @@ live in a temporary folder, the prompt of the sorting agent is guarded by a snap
   turns auto memory off too.
 - Texts of a target's log are masked (`sanitize`) before they reach a prompt, a ticket or a message; text a model wrote
   is also made inert (`inertMarkdown`): no images, no HTML, no working links.
-- A new incident waits `GROUP_WINDOW_MS` before it is sorted; `state/PAUSE` stops every run of the agent. Limits of a
+- A new incident waits `GROUP_WINDOW_MS` before it is sorted; `state/PAUSE` stops every run of the agent and every new
+  deployment, while a start phase and a rollback under way go on. Limits of a
   run belong to its task: `AGENT_*` for sorting, `FIX_*` for the plan and the fix.

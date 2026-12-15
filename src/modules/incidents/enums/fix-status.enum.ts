@@ -19,5 +19,13 @@ export enum FixStatusEnum {
   /** The pull request is merged */
   MERGED = 'merged',
   /** The pull request is closed without a merge */
-  CLOSED = 'closed'
+  CLOSED = 'closed',
+  /** A release with the fix is deployed and in its start phase */
+  DEPLOYED = 'deployed',
+  /** The start phase of the release passed: the fix is checked for the return of its error, without an end */
+  VERIFIED = 'verified',
+  /** The error came back in a version with the fix: the fix did not help */
+  RETURNED = 'returned',
+  /** The release with the fix was rolled back */
+  ROLLED_BACK = 'rolled_back'
 }

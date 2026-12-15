@@ -57,6 +57,21 @@ describe('toLogEntries', () => {
     expect(entry).toMatchObject({ service: 'unknown', severity: 'error', exceptionType: 'Error' });
   });
 
+  it('should read the version of the build from service_version, and none without it', () => {
+    const entries = toLogEntries({
+      status: 'success',
+      data: {
+        resultType: 'streams',
+        result: [
+          { stream: { service_name: 'api', service_version: '0.42.2' }, values: [['1000000', 'with']] },
+          { stream: { service_name: 'api', service_version: '' }, values: [['2000000', 'without']] }
+        ]
+      }
+    });
+
+    expect(entries.map(entry => entry.version)).toEqual(['0.42.2', undefined]);
+  });
+
   it('should key a line by its time and text', () => {
     const answer = (message: string): ReturnType<typeof toLogEntries> =>
       toLogEntries({

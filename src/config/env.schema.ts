@@ -138,6 +138,15 @@ export const envSchema = z
     /** 10 minutes — pull requests of fixes are published and read at most this often */
     PULL_REQUEST_POLL_MS: positiveInt(600_000),
 
+    /** 15 minutes — after a deployment passed health, a failing health rolls it back this long */
+    DEPLOY_START_WATCH_MS: positiveInt(900_000),
+
+    /** 5 minutes — a deployed release must pass health this soon after its start */
+    DEPLOY_START_TIMEOUT_MS: positiveInt(300_000),
+
+    /** 15 minutes — one command of a deployment: stop, install, start with its build */
+    DEPLOY_COMMAND_TIMEOUT_MS: positiveInt(900_000),
+
     /** Folder of the worktrees of fixes; it must lie outside every git repository */
     CHERGOVYI_WORKTREES_DIR: z.preprocess(emptyToUndefined, z.string().default('~/.chergovyi/worktrees')),
 

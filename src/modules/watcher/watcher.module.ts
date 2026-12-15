@@ -1,5 +1,6 @@
 import { Module } from '@nestjs/common';
 
+import { DeployModule } from '../deploy/deploy.module.js';
 import { FixModule } from '../fix/fix.module.js';
 import { GitHubModule } from '../github/git-hub.module.js';
 import { HealthModule } from '../health/health.module.js';
@@ -30,7 +31,8 @@ import { WatcherOrchestrator } from './services/watcher.orchestrator.js';
     TicketsModule,
     NotifyModule,
     FixModule,
-    GitHubModule
+    GitHubModule,
+    DeployModule
   ],
   providers: [WatcherOrchestrator, FixScheduler, PullRequestWatcher]
 })

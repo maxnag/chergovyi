@@ -21,7 +21,8 @@ const FIELDS = {
   context: ['context'],
   requestId: ['request_id'],
   exceptionType: ['exception_type', 'err_type', 'err_name'],
-  stack: ['exception_stacktrace', 'err_stack']
+  stack: ['exception_stacktrace', 'err_stack'],
+  version: ['service_version']
 } as const;
 
 /**
@@ -78,7 +79,8 @@ export function toLogEntries(answer: ILokiStreams): ILogEntry[] {
           requestId: pick(stream, FIELDS.requestId),
           message,
           exceptionType: pick(stream, FIELDS.exceptionType),
-          stack: pick(stream, FIELDS.stack)
+          stack: pick(stream, FIELDS.stack),
+          version: pick(stream, FIELDS.version)
         };
       })
     )

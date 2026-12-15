@@ -19,6 +19,11 @@ const fixSchema = z.object({
   pullRequest: z.object({ number: z.number().int().positive(), url: z.string() }).optional(),
   publishAttempts: z.number().int().nonnegative().optional(),
   mergedAt: z.iso.datetime().optional(),
+  deployedVersion: z.string().optional(),
+  deployedAt: z.iso.datetime().optional(),
+  verifiedAt: z.iso.datetime().optional(),
+  returnedAt: z.iso.datetime().optional(),
+  returnedVersion: z.string().optional(),
   startedAt: z.iso.datetime(),
   endedAt: z.iso.datetime().optional()
 });
@@ -39,6 +44,7 @@ export const incidentSchema = z.object({
   count: z.number().int().positive(),
   firstSeenAt: z.iso.datetime(),
   lastSeenAt: z.iso.datetime(),
+  lastVersion: z.string().optional(),
   triageAttempts: z.number().int().nonnegative(),
   verdict: z.enum(VerdictEnum).optional(),
   reason: z.string().optional(),

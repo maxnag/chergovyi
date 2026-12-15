@@ -29,6 +29,6 @@ import { WorktreeService } from './services/worktree.service.js';
     PullRequestPublisher,
     FixPipeline
   ],
-  exports: [FixPipeline, WorktreeService, PullRequestPublisher]
+  exports: [FixPipeline, WorktreeService, PullRequestPublisher, OwnerHandoffService]
 })
 export class FixModule {}

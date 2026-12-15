@@ -3,6 +3,7 @@ import { ConfigService } from '@nestjs/config';
 import { Test, type TestingModule } from '@nestjs/testing';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { DEPLOY_SETTINGS, DEPLOY_TAGS } from '../../../../test/fixtures/deploy-target.fixture.js';
 import { targetFixture } from '../../../../test/fixtures/target.fixture.js';
 import { configByKey } from '../../../../test/helpers/config.helper.js';
 import { runCommand } from '../../../common/helpers/run-command.helper.js';
@@ -337,6 +338,92 @@ describe('PreflightService (unit)', () => {
       youTrackClient.findFieldValues.mockResolvedValue(new Set(['Backlog', 'Develop', 'Review']));
 
       expect(await subjectUnderTest.validateAll()).toHaveLength(1);
+    });
+  });
+
+  describe('a target that deploys', () => {
+    /**
+     * Answer git as a repository on GitHub whose origin holds these tags
+     *
+     * @param {number} code Of `git ls-remote`
+     * @param {readonly string[]} tags
+     *
+     * @returns {void}
+     */
+    function answerTags(code: number, tags: readonly string[]): void {
+      vi.mocked(runCommand).mockImplementation(async request => {
+        if (request.argv.includes('ls-remote')) {
+          return Promise.resolve({
+            code,
+            stdout: tags.map(tag => `${'a'.repeat(40)}\trefs/tags/${tag}`).join('\n'),
+            stderr: '',
+            timedOut: false
+          });
+        }
+
+        return Promise.resolve(
+          request.argv.includes('get-url')
+            ? { code: 0, stdout: 'git@github.com:acme/shop.git\n', stderr: '', timedOut: false }
+            : { code: 128, stdout: '', stderr: '', timedOut: false }
+        );
+      });
+    }
+
+    beforeEach(async () => {
+      targetsService.findAll.mockResolvedValue([
+        targetFixture(process.cwd(), {
+          youTrack: { project: 'SHOP', tags: DEPLOY_TAGS },
+          fix: {
+            editablePaths: ['src/**'],
+            install: [['tool']],
+            checks: [['tool']],
+            testPaths: ['**/*.spec.ts'],
+            testCommand: ['tool', '{files}'],
+            pullRequest: {}
+          },
+          deploy: DEPLOY_SETTINGS
+        })
+      ]);
+      youTrackClient.findTagIds.mockResolvedValue(new Set(Object.values(DEPLOY_TAGS)));
+      youTrackClient.findFieldValues.mockResolvedValue(new Set(['Backlog', 'Develop', 'Review', 'Staging', 'Done']));
+      answerTags(0, ['nightly', 'v1.2.0']);
+      await moduleFixture.close();
+      await build({ ...VARIABLES, GITHUB_TOKEN: 'fake-github-token' });
+    });
+
+    it('should start when origin holds a tag of a release, read over the SSH agent without a prompt', async () => {
+      vi.stubEnv('SSH_AUTH_SOCK', '/home/owner/.ssh/agent.sock');
+
+      expect(await subjectUnderTest.validateAll()).toHaveLength(1);
+
+      const request = vi
+        .mocked(runCommand)
+        .mock.calls.map(([call]) => call)
+        .find(call => call.argv.includes('ls-remote'));
+
+      expect(request?.argv).toEqual(['git', 'ls-remote', '--tags', '--refs', 'origin']);
+      expect(request?.env).toMatchObject({ SSH_AUTH_SOCK: '/home/owner/.ssh/agent.sock', GIT_TERMINAL_PROMPT: '0' });
+      vi.unstubAllEnvs();
+    });
+
+    it('should refuse an origin without a tag of deploy.tagPattern', async () => {
+      answerTags(0, ['nightly', 'release-1']);
+
+      await expect(subjectUnderTest.validateAll()).rejects.toThrow(
+        String.raw`shop: deploy: origin has no tag of deploy.tagPattern ^v\d+\.\d+\.\d+$`
+      );
+    });
+
+    it('should refuse a folder whose origin git cannot read', async () => {
+      answerTags(128, []);
+
+      await expect(subjectUnderTest.validateAll()).rejects.toThrow('shop: deploy: git cannot read the tags of origin');
+    });
+
+    it('should refuse a stage field without Staging, which a deployment sets', async () => {
+      youTrackClient.findFieldValues.mockResolvedValue(new Set(['Backlog', 'Develop', 'Review', 'Done']));
+
+      await expect(subjectUnderTest.validateAll()).rejects.toThrow('shop: the field Stage has no value Staging, which a fix sets');
     });
   });
 });

@@ -2,6 +2,9 @@ import { Injectable, Logger, type OnApplicationBootstrap, type OnApplicationShut
 import { ConfigService } from '@nestjs/config';
 
 import type { IEnv } from '../../../config/env.schema.js';
+import type { ITicketedIncident } from '../../deploy/interfaces/ticketed-incident.interface.js';
+import { DeployTicketsService } from '../../deploy/services/deploy-tickets.service.js';
+import { DeployScheduler } from '../../deploy/services/deploy.scheduler.js';
 import { WorktreeService } from '../../fix/services/worktree.service.js';
 import { tailLogFiles } from '../../health/helpers/log-tail.helper.js';
 import { HealthChecker } from '../../health/services/health.checker.js';
@@ -77,8 +80,8 @@ const RECOVERY_TITLES: Readonly<Record<string, string>> = {
 /**
  * The loop of the watcher: every `POLL_INTERVAL_MS` it reads the new error lines of each target from Loki and checks
  * its health, records what it found in the journal, has new incidents sorted once their grouping window has passed,
- * comments repeats on their tickets, and asks for the next fix and the next poll of pull requests, which run apart
- * from the passes. One pass runs at a time
+ * comments repeats on their tickets, and asks for the next fix, the next poll of pull requests and the next step of
+ * deployments, which run apart from the passes. One pass runs at a time
  */
 @Injectable()
 export class WatcherOrchestrator implements OnApplicationBootstrap, OnApplicationShutdown {
@@ -151,6 +154,8 @@ export class WatcherOrchestrator implements OnApplicationBootstrap, OnApplicatio
    * @param {TelegramNotifier} telegramNotifier
    * @param {FixScheduler} fixScheduler
    * @param {PullRequestWatcher} pullRequestWatcher
+   * @param {DeployScheduler} deployScheduler
+   * @param {DeployTicketsService} deployTicketsService
    * @param {WorktreeService} worktreeService
    * @param {ConfigService<IEnv, true>} configService
    */
@@ -167,6 +172,8 @@ export class WatcherOrchestrator implements OnApplicationBootstrap, OnApplicatio
     private readonly telegramNotifier: TelegramNotifier,
     private readonly fixScheduler: FixScheduler,
     private readonly pullRequestWatcher: PullRequestWatcher,
+    private readonly deployScheduler: DeployScheduler,
+    private readonly deployTicketsService: DeployTicketsService,
     private readonly worktreeService: WorktreeService,
     private readonly configService: ConfigService<IEnv, true>
   ) {}
@@ -237,6 +244,7 @@ export class WatcherOrchestrator implements OnApplicationBootstrap, OnApplicatio
     await this.processRepeats();
     this.fixScheduler.startNext();
     this.pullRequestWatcher.startNext();
+    this.deployScheduler.startNext(this.targets);
   }
 
   /**
@@ -267,7 +275,9 @@ export class WatcherOrchestrator implements OnApplicationBootstrap, OnApplicatio
     await this.resolveProblem(target, IncidentKindEnum.LOKI_UNREACHABLE);
 
     for (const entry of fresh) {
-      const { incident, isNew } = await this.incidentsStore.create({
+      this.deployScheduler.noticeVersion(target.name, entry.version);
+
+      const { incident, isNew, returned } = await this.incidentsStore.create({
         targetName: target.name,
         kind: IncidentKindEnum.LOG,
         service: entry.service,
@@ -276,8 +286,19 @@ export class WatcherOrchestrator implements OnApplicationBootstrap, OnApplicatio
         message: entry.message,
         stack: entry.stack,
         requestId: entry.requestId,
+        version: entry.version,
         seenAt: new Date(entry.timestampMs)
       });
+
+      if (returned && incident.ticketId) {
+        this.logger.log({
+          message: 'Error of a deployed fix came back',
+          target: target.name,
+          fingerprint: incident.fingerprint,
+          version: entry.version
+        });
+        await this.deployTicketsService.reportReturn(target, incident as ITicketedIncident);
+      }
 
       if (isNew) {
         this.logger.log({
@@ -292,13 +313,20 @@ export class WatcherOrchestrator implements OnApplicationBootstrap, OnApplicatio
   }
 
   /**
-   * One health check; several failures in a row make the target down
+   * One health check; several failures in a row make the target down. A restart by a deployment or a rollback is
+   * expected downtime: the deployment checks its health
    *
    * @param {ITarget} target
    *
    * @returns {Promise<void>}
    */
   private async checkHealth(target: ITarget): Promise<void> {
+    if (target.deploy && (await this.deployScheduler.isRestarting(target.name))) {
+      this.healthFailures.set(target.name, 0);
+
+      return;
+    }
+
     const result = await this.healthChecker.check(target);
 
     if (result.ok) {

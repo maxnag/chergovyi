@@ -10,6 +10,7 @@ import type { IEnv } from '../../../config/env.schema.js';
 import { FixStatusEnum } from '../enums/fix-status.enum.js';
 import { IncidentKindEnum } from '../enums/incident-kind.enum.js';
 import { fingerprint } from '../helpers/fingerprint.helper.js';
+import { isFixReturn } from '../helpers/fix-return.helper.js';
 import { sanitize } from '../helpers/sanitize.helper.js';
 import type { IObservation } from '../interfaces/observation.interface.js';
 import type { IRecordedIncident } from '../interfaces/recorded-incident.interface.js';
@@ -67,7 +68,7 @@ export class IncidentsStore {
 
   /**
    * Add an occurrence: a new fingerprint opens an incident, a known one counts it. An incident resolved before opens
-   * again
+   * again; a verified fix whose error came back becomes `returned`
    *
    * @param {IObservation} observation
    *
@@ -79,14 +80,21 @@ export class IncidentsStore {
     const seenAt = observation.seenAt.toISOString();
     const known = incidents.get(key);
     const requestIds = observation.requestId ? [observation.requestId] : [];
+    const returned = isFixReturn(known?.fix, observation.version, seenAt);
+    const isLatest = !known || seenAt >= known.lastSeenAt;
 
     const incident: IIncident = known
       ? {
           ...known,
           count: known.count + 1,
-          lastSeenAt: seenAt > known.lastSeenAt ? seenAt : known.lastSeenAt,
+          lastSeenAt: isLatest ? seenAt : known.lastSeenAt,
+          lastVersion: isLatest ? (observation.version ?? known.lastVersion) : known.lastVersion,
           requestIds: [...new Set([...known.requestIds, ...requestIds])].slice(-REQUEST_IDS_KEPT),
           sample: known.kind === IncidentKindEnum.LOG ? known.sample : sanitize(observation.message),
+          fix:
+            returned && known.fix
+              ? { ...known.fix, status: FixStatusEnum.RETURNED, returnedAt: seenAt, returnedVersion: observation.version }
+              : known.fix,
           resolvedAt: undefined
         }
       : {
@@ -102,13 +110,14 @@ export class IncidentsStore {
           count: 1,
           firstSeenAt: seenAt,
           lastSeenAt: seenAt,
+          lastVersion: observation.version,
           triageAttempts: 0
         };
 
     incidents.set(key, incident);
     await this.save();
 
-    return { incident, isNew: !known, reopened: Boolean(known?.resolvedAt) };
+    return { incident, isNew: !known, reopened: Boolean(known?.resolvedAt), returned };
   }
 
   /**

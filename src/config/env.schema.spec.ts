@@ -68,6 +68,16 @@ describe('envSchema', () => {
     });
   });
 
+  it('should fill the defaults of deployments', () => {
+    expect(envSchema.parse({})).toMatchObject({
+      DEPLOY_START_WATCH_MS: 900_000,
+      DEPLOY_START_TIMEOUT_MS: 300_000,
+      DEPLOY_COMMAND_TIMEOUT_MS: 900_000
+    });
+    expect(envSchema.parse({ DEPLOY_START_WATCH_MS: '60000' }).DEPLOY_START_WATCH_MS).toBe(60_000);
+    expect(() => envSchema.parse({ DEPLOY_START_TIMEOUT_MS: '0' })).toThrow();
+  });
+
   it('should take an e-mail address of the author of a commit of a fix, and refuse what is not one', () => {
     expect(envSchema.parse({ FIX_COMMIT_EMAIL: 'oncall@example.org' }).FIX_COMMIT_EMAIL).toBe('oncall@example.org');
     expect(() => envSchema.parse({ FIX_COMMIT_EMAIL: 'oncall' })).toThrow();
