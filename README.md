@@ -149,7 +149,11 @@ the service runs. It needs `pullRequest`: only what you merged reaches productio
    release-please, the tag of the release pull request you merged after it. The newest such tag is deployed, with
    everything it carries, your commits too. A release that carries no fix of the watcher is yours to deploy.
 2. Between the version in the folder and the release, a change of `ownerPaths` (migrations), or of a lock file while
-   `install` is empty, stops the deployment: the fixes wait for you with the reason.
+   `install` is empty, stops the deployment: the fixes wait for you with the reason, which names the release and the
+   version in the folder. A `package.json` whose only change is its `version` does not count: a release tool raises
+   it in every package of every release. The watcher checks the gate again on every pass and tells you only a new
+   reason; once a release passes (your change of the settings, a newer release), the fixes lose `needs-owner` and
+   the deployment goes on.
 3. Changes in the folder, changed and untracked files, go into `git stash` as `chergovyi: before v<version> (<branch or
    commit>)`; ignored files (`.env`, data) stay. The branch the folder stood on stays as it is.
 4. `stop`, then `git switch --detach` to the tag, `install`, `start`. The release must pass health within

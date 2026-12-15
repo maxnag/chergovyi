@@ -154,6 +154,21 @@ describe('ProjectCopyService (unit)', () => {
     expect(commands()[0]).toBe('diff --name-only -z --no-renames c120 c130 --');
   });
 
+  it('should read a file in a commit, and nothing when the commit has no such file', async () => {
+    vi.mocked(runCommand).mockResolvedValueOnce(git(0, '{"version":"1.3.0"}\n'));
+    vi.mocked(runCommand).mockResolvedValueOnce(git(128, '', "fatal: path 'packages/db/package.json' does not exist"));
+
+    expect(await subjectUnderTest.readFileAt(target, COMMIT, 'packages/db/package.json')).toBe('{"version":"1.3.0"}\n');
+    expect(await subjectUnderTest.readFileAt(target, COMMIT, 'packages/db/package.json')).toBeUndefined();
+    expect(commands()).toEqual([`show ${COMMIT}:packages/db/package.json`, `show ${COMMIT}:packages/db/package.json`]);
+  });
+
+  it('should read a file only by a full commit id', async () => {
+    await expect(subjectUnderTest.readFileAt(target, 'main', 'package.json')).rejects.toThrow('main is not a commit id');
+    await expect(subjectUnderTest.readFileAt(target, '--output=x', 'package.json')).rejects.toThrow('is not a commit id');
+    expect(runCommand).not.toHaveBeenCalled();
+  });
+
   it('should move HEAD detached to a commit id, and refuse anything else', async () => {
     await subjectUnderTest.switchDetached(target, COMMIT);
 
