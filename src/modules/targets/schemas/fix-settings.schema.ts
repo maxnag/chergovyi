@@ -5,7 +5,7 @@ import { RegressionTestEnum } from '../enums/regression-test.enum.js';
 /**
  * A command of the target without a shell: the program and its arguments
  */
-const argvSchema = z.array(z.string().min(1)).min(1);
+export const argvSchema = z.array(z.string().min(1)).min(1);
 
 /**
  * Placeholder of `fix.testCommand` that becomes the spec files of a fix

@@ -61,6 +61,13 @@ export interface IObservation {
   readonly requestId?: string;
 
   /**
+   * Version of the build that wrote it
+   *
+   * @var {string | undefined}
+   */
+  readonly version?: string;
+
+  /**
    * When it happened
    *
    * @var {Date}

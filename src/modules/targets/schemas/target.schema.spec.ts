@@ -80,6 +80,45 @@ describe('targetSchema', () => {
     expect(() => targetSchema.parse({ ...TARGET, youTrack: { project: 'SHOP', tags: { ...tags, 'rolled-back': '6-5' } } })).toThrow();
   });
 
+  describe('deploy', () => {
+    const youTrack = { project: 'SHOP', tags: { autofix: '6-1', codeBug: '6-2', unknown: '6-3', needsOwner: '6-4', rolledBack: '6-5' } };
+    const deploy = { stop: [['./service', 'stop']], start: [['./service', 'start']] };
+
+    it('should fill the defaults of a deployment and the stage Staging', () => {
+      const target = targetSchema.parse({ ...TARGET, youTrack, fix: { ...FIX, pullRequest: {} }, deploy });
+
+      expect(target.deploy).toEqual({ ...deploy, install: [], tagPattern: String.raw`^v\d+\.\d+\.\d+$` });
+      expect(target.youTrack.stage.staging).toBe('Staging');
+      expect(targetSchema.parse(TARGET).deploy).toBeUndefined();
+    });
+
+    it('should deploy only merged fixes: deploy needs fix.pullRequest', () => {
+      expect(() => targetSchema.parse({ ...TARGET, youTrack, fix: FIX, deploy })).toThrow(
+        'fix.pullRequest is required when deploy is set: only a merged fix is deployed'
+      );
+      expect(() => targetSchema.parse({ ...TARGET, youTrack, deploy })).toThrow('fix.pullRequest is required when deploy is set');
+    });
+
+    it('should require the tag of a rollback with deploy', () => {
+      const withoutRollbackTag = { project: 'SHOP', tags: { autofix: '6-1', codeBug: '6-2', unknown: '6-3', needsOwner: '6-4' } };
+
+      expect(() => targetSchema.parse({ ...TARGET, youTrack: withoutRollbackTag, fix: { ...FIX, pullRequest: {} }, deploy })).toThrow(
+        'youTrack.tags.rolledBack is required when deploy is set'
+      );
+    });
+
+    it('should refuse a deployment without a stop or a start, a broken tag pattern or an unknown key', () => {
+      const base = { ...TARGET, youTrack, fix: { ...FIX, pullRequest: {} } };
+
+      expect(() => targetSchema.parse({ ...base, deploy: { start: deploy.start } })).toThrow();
+      expect(() => targetSchema.parse({ ...base, deploy: { ...deploy, stop: [] } })).toThrow();
+      expect(() => targetSchema.parse({ ...base, deploy: { ...deploy, tagPattern: '^v(' } })).toThrow(
+        'tagPattern is not a regular expression'
+      );
+      expect(() => targetSchema.parse({ ...base, deploy: { ...deploy, restart: [['x']] } })).toThrow('Unrecognized key');
+    });
+  });
+
   it('should refuse a test command without the place of the spec files', () => {
     expect(() => targetSchema.parse({ ...TARGET, fix: { ...FIX, testCommand: ['tool', 'test'] } })).toThrow(
       'testCommand needs the argument {files}'

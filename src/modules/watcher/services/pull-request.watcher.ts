@@ -38,9 +38,9 @@ interface IPullRequestIncident extends IIncident {
 /**
  * Follows the fixes of targets with `fix.pullRequest`, at most every `PULL_REQUEST_POLL_MS` and apart from the pass:
  * a committed fix without a pull request is published (a repeat, or a fix committed before publishing was on); an
- * open pull request is read from GitHub. Merged: the ticket goes to Done. Closed without a merge: the fix ended, the
- * owner decides. GitHub tells the merge, not git: a squash merge leaves the branch and the base without common history.
- * The pause file stops it as it stops fixes
+ * open pull request is read from GitHub. Merged: the ticket goes to Done, or waits for a release when the target
+ * deploys. Closed without a merge: the fix ended, the owner decides. GitHub tells the merge, not git: a squash merge
+ * leaves the branch and the base without common history. The pause file stops it as it stops fixes
  */
 @Injectable()
 export class PullRequestWatcher implements OnApplicationShutdown {
@@ -189,13 +189,28 @@ export class PullRequestWatcher implements OnApplicationShutdown {
     if (pullRequest.mergedAt) {
       await this.incidentsStore.updateFix(incident.fingerprint, { status: FixStatusEnum.MERGED, mergedAt: pullRequest.mergedAt });
       await this.tryTicket(incident, async () => {
+        if (target.deploy) {
+          await this.youTrackClient.createComment(
+            incident.ticketId,
+            `Pull request #${pullRequest.number} is merged (${pullRequest.mergedAt}). The fix waits for a release to be deployed.`
+          );
+
+          return;
+        }
+
         await this.youTrackClient.createComment(
           incident.ticketId,
           `Pull request #${pullRequest.number} is merged (${pullRequest.mergedAt}).`
         );
         await this.youTrackClient.updateStage(project, incident.ticketId, stage.field, stage.done);
       });
-      await this.telegramNotifier.send(target.name, `Fix of ${incident.ticketId} is merged: pull request #${pullRequest.number}\n${link}`);
+
+      const waits = target.deploy ? '; it waits for a release' : '';
+
+      await this.telegramNotifier.send(
+        target.name,
+        `Fix of ${incident.ticketId} is merged: pull request #${pullRequest.number}${waits}\n${link}`
+      );
       this.logger.log({
         message: 'Pull request merged',
         target: target.name,

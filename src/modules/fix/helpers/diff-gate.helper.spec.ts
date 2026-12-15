@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { diffRefusalOf, matchesAny } from './diff-gate.helper.js';
+import { DEPENDENCY_LOCK_PATHS, DEPENDENCY_PATHS, FORBIDDEN_PATHS, diffRefusalOf, matchesAny } from './diff-gate.helper.js';
 
 /**
  * Paths of a fictional target
@@ -57,6 +57,19 @@ describe('diffRefusalOf', () => {
     expect(diffRefusalOf(['src/a.ts', 'package.json', 'index.ts'], RULES)).toBe(
       'package.json: CI, dependencies, configuration or secrets; index.ts: outside the editable paths'
     );
+  });
+});
+
+describe('DEPENDENCY_PATHS', () => {
+  it('should hold every lock and the manifests, and stay forbidden to a fix', () => {
+    for (const file of ['pnpm-lock.yaml', 'package-lock.json', 'npm-shrinkwrap.json', 'yarn.lock', 'bun.lock', 'bun.lockb']) {
+      expect(matchesAny(file, DEPENDENCY_LOCK_PATHS)).toBe(true);
+    }
+
+    expect(matchesAny('apps/api/package.json', DEPENDENCY_LOCK_PATHS)).toBe(false);
+    expect(matchesAny('apps/api/package.json', DEPENDENCY_PATHS)).toBe(true);
+    expect(matchesAny('pnpm-workspace.yaml', DEPENDENCY_PATHS)).toBe(true);
+    expect(DEPENDENCY_PATHS.every(pattern => FORBIDDEN_PATHS.includes(pattern))).toBe(true);
   });
 });
 

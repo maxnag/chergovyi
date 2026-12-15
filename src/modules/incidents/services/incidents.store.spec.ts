@@ -120,6 +120,69 @@ describe('IncidentsStore (unit)', () => {
     });
   });
 
+  describe('the return of the error of a fix', () => {
+    /**
+     * An incident whose fix was deployed in 1.4.0 and passed its start phase at noon
+     *
+     * @returns {Promise<string>} Its fingerprint
+     */
+    async function verifiedIncident(): Promise<string> {
+      const { incident } = await subjectUnderTest.create(observation({ version: '1.3.0' }));
+
+      await subjectUnderTest.updateFix(incident.fingerprint, {
+        status: 'verified' as never,
+        deployedVersion: '1.4.0',
+        verifiedAt: '2026-01-02T12:00:00.000Z'
+      });
+
+      return incident.fingerprint;
+    }
+
+    it('should keep the version of the newest occurrence, and not of a late older line', async () => {
+      const { incident } = await subjectUnderTest.create(observation({ version: '1.3.0' }));
+
+      await subjectUnderTest.create(observation({ version: '1.4.0', seenAt: new Date('2026-01-01T11:00:00.000Z') }));
+      await subjectUnderTest.create(observation({ version: '1.2.0', seenAt: new Date('2026-01-01T10:30:00.000Z') }));
+      await subjectUnderTest.create(observation({ seenAt: new Date('2026-01-01T12:00:00.000Z') }));
+
+      expect(incident.lastVersion).toBe('1.3.0');
+      expect((await subjectUnderTest.findOne(incident.fingerprint))?.lastVersion).toBe('1.4.0');
+    });
+
+    it('should mark a verified fix returned by a line of the deployed version or newer', async () => {
+      const key = await verifiedIncident();
+
+      const recorded = await subjectUnderTest.create(observation({ version: '1.4.0', seenAt: new Date('2026-01-02T13:00:00.000Z') }));
+
+      expect(recorded.returned).toBe(true);
+      expect(recorded.incident.fix).toMatchObject({
+        status: 'returned',
+        returnedAt: '2026-01-02T13:00:00.000Z',
+        returnedVersion: '1.4.0',
+        deployedVersion: '1.4.0'
+      });
+      expect((await subjectUnderTest.findOne(key))?.fix?.status).toBe('returned');
+    });
+
+    it('should not mark it returned by a line of an older version, nor twice', async () => {
+      await verifiedIncident();
+
+      expect(
+        (await subjectUnderTest.create(observation({ version: '1.3.9', seenAt: new Date('2026-01-03T10:00:00.000Z') }))).returned
+      ).toBe(false);
+      expect(
+        (await subjectUnderTest.create(observation({ version: '1.4.0', seenAt: new Date('2026-01-03T10:00:00.000Z') }))).returned
+      ).toBe(true);
+      expect(
+        (await subjectUnderTest.create(observation({ version: '1.5.0', seenAt: new Date('2026-01-03T11:00:00.000Z') }))).returned
+      ).toBe(false);
+    });
+
+    it('should never mark a new incident returned', async () => {
+      expect((await subjectUnderTest.create(observation({ version: '9.9.9' }))).returned).toBe(false);
+    });
+  });
+
   describe('first load', () => {
     it('should read an entry sorted before the runner and the model were kept', async () => {
       const entry = {

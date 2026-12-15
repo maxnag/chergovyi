@@ -167,6 +167,18 @@ describe('FixScheduler (unit)', () => {
       expect(await startsFor({ lastSeenAt: '2026-01-01T12:00:00.000Z', fix: ended(status) })).toBe(false);
     });
 
+    it('should run again a deployed fix whose error came back, within FIX_MAX_RUNS_PER_INCIDENT', async () => {
+      expect(await startsFor({ fix: ended('returned', { endedAt: undefined }) })).toBe(true);
+    });
+
+    it('should not run again a fix whose error came back after its last run', async () => {
+      expect(await startsFor({ fix: ended('returned', { runs: 2 }) })).toBe(false);
+    });
+
+    it.each(['merged', 'deployed', 'verified', 'rolled_back'])('should not run again by itself after %s', async status => {
+      expect(await startsFor({ lastSeenAt: '2026-01-02T00:00:00.000Z', fix: ended(status) })).toBe(false);
+    });
+
     it.each(['needs_owner', 'committed'])('should never run again after %s', async status => {
       expect(await startsFor({ lastSeenAt: '2026-01-02T00:00:00.000Z', fix: ended(status) })).toBe(false);
     });

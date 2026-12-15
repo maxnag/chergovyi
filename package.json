@@ -14,6 +14,7 @@
     "start": "pnpm build && node --env-file-if-exists=.env --enable-source-maps dist/main.js",
     "dev": "pnpm build && node --env-file-if-exists=.env --enable-source-maps --watch dist/main.js",
     "telegram:chat-id": "pnpm --silent build && node --env-file-if-exists=.env --enable-source-maps dist/cli/telegram-chat-id.js",
+    "deploy:resume": "pnpm --silent build && node --env-file-if-exists=.env --enable-source-maps dist/cli/deploy-resume.js",
     "watch:start": "pnpm build && node scripts/launchd.mjs start",
     "watch:stop": "node scripts/launchd.mjs stop",
     "watch:status": "node scripts/launchd.mjs status",

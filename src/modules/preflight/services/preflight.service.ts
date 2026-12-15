@@ -7,7 +7,7 @@ import { ConfigService } from '@nestjs/config';
 
 import { resolveSettingPath } from '../../../common/helpers/path.helper.js';
 import { runCommand } from '../../../common/helpers/run-command.helper.js';
-import { safeEnvironment } from '../../../common/helpers/safe-env.helper.js';
+import { SSH_AGENT_VARIABLE, safeEnvironment } from '../../../common/helpers/safe-env.helper.js';
 import type { IEnv } from '../../../config/env.schema.js';
 import { AgentRunnersService } from '../../agent/services/agent-runners.service.js';
 import { repositoryOf } from '../../github/helpers/repository.helper.js';
@@ -158,8 +158,8 @@ export class PreflightService {
   }
 
   /**
-   * The stage field of a target with `fix` has the values a fix sets, `done` too when it publishes pull requests. A
-   * token that cannot see the values only warns: YouTrack tells when a fix sets them
+   * The stage field of a target with `fix` has the values a fix sets: `done` too when it publishes pull requests,
+   * `staging` when it deploys. A token that cannot see the values only warns: YouTrack tells when a fix sets them
    *
    * @param {ITarget} target
    *
@@ -168,7 +168,7 @@ export class PreflightService {
    * @returns {Promise<string[]>}
    */
   private async validateStages(target: ITarget): Promise<string[]> {
-    const { field, develop, review, done } = target.youTrack.stage;
+    const { field, develop, review, staging, done } = target.youTrack.stage;
     const values = await this.youTrackClient.findFieldValues(field);
 
     if (values.size === 0) {
@@ -177,7 +177,7 @@ export class PreflightService {
       return [];
     }
 
-    return [develop, review, ...(target.fix?.pullRequest ? [done] : [])]
+    return [develop, review, ...(target.fix?.pullRequest ? [done] : []), ...(target.deploy ? [staging] : [])]
       .filter(value => !values.has(value))
       .map(value => `${target.name}: the field ${field} has no value ${value}, which a fix sets`);
   }
@@ -304,6 +304,7 @@ export class PreflightService {
     }
 
     const fixProblems = target.fix ? await this.validateFix(target) : [];
+    const deployProblems = target.deploy ? await this.validateDeploy(target) : [];
 
     const [loki, health] = await Promise.all([this.checkLoki(target), this.healthChecker.check(target)]);
 
@@ -312,10 +313,42 @@ export class PreflightService {
       target: target.name,
       loki,
       health: health.ok ? 'ok' : health.problem,
-      fix: target.fix ? 'on' : 'off'
+      fix: target.fix ? 'on' : 'off',
+      deploy: target.deploy ? 'on' : 'off'
     });
 
-    return fixProblems;
+    return [...fixProblems, ...deployProblems];
+  }
+
+  /**
+   * A target with `deploy`: its folder is a git repository whose `origin` answers over the SSH agent and holds at least
+   * one tag of `deploy.tagPattern`
+   *
+   * @param {ITarget} target
+   *
+   * @returns {Promise<string[]>}
+   */
+  private async validateDeploy(target: ITarget): Promise<string[]> {
+    const tags = await runCommand({
+      argv: ['git', 'ls-remote', '--tags', '--refs', 'origin'],
+      cwd: target.repositoryPath,
+      timeoutMs: this.configService.get('COMMAND_TIMEOUT_MS', { infer: true }),
+      env: { ...safeEnvironment([SSH_AGENT_VARIABLE]), GIT_TERMINAL_PROMPT: '0' }
+    });
+
+    if (tags.code !== 0) {
+      return [`${target.name}: deploy: git cannot read the tags of origin in ${target.repositoryPath}`];
+    }
+
+    const pattern = new RegExp(target.deploy?.tagPattern ?? '');
+    const names = tags.stdout
+      .split('\n')
+      .map(line => line.split('\t')[1]?.replace(/^refs\/tags\//, '') ?? '')
+      .filter(Boolean);
+
+    return names.some(name => pattern.test(name))
+      ? []
+      : [`${target.name}: deploy: origin has no tag of deploy.tagPattern ${target.deploy?.tagPattern ?? ''}`];
   }
 
   /**

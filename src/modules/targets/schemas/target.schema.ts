@@ -1,6 +1,7 @@
 import { z } from 'zod';
 
 import { addressSchema } from './address.schema.js';
+import { deploySettingsSchema } from './deploy-settings.schema.js';
 import { fixSettingsSchema } from './fix-settings.schema.js';
 
 /**
@@ -41,10 +42,11 @@ export const targetSchema = z
             initial: z.string().min(1).default('Backlog'),
             develop: z.string().min(1).default('Develop'),
             review: z.string().min(1).default('Review'),
+            staging: z.string().min(1).default('Staging'),
             done: z.string().min(1).default('Done')
           })
           .strict()
-          .default({ field: 'Stage', initial: 'Backlog', develop: 'Develop', review: 'Review', done: 'Done' }),
+          .default({ field: 'Stage', initial: 'Backlog', develop: 'Develop', review: 'Review', staging: 'Staging', done: 'Done' }),
         tags: z
           .object({
             autofix: z.string().min(1),
@@ -70,12 +72,21 @@ export const targetSchema = z
       })
       .strict()
       .default({ mcpConfigs: [], allowedTools: [], disallowedTools: [] }),
-    fix: fixSettingsSchema.optional()
+    fix: fixSettingsSchema.optional(),
+    deploy: deploySettingsSchema.optional()
   })
   .strict()
   .refine(target => !target.fix || target.youTrack.tags.needsOwner, {
     message: 'youTrack.tags.needsOwner is required when fix is set',
     path: ['youTrack', 'tags', 'needsOwner']
+  })
+  .refine(target => !target.deploy || target.fix?.pullRequest, {
+    message: 'fix.pullRequest is required when deploy is set: only a merged fix is deployed',
+    path: ['deploy']
+  })
+  .refine(target => !target.deploy || target.youTrack.tags.rolledBack, {
+    message: 'youTrack.tags.rolledBack is required when deploy is set',
+    path: ['youTrack', 'tags', 'rolledBack']
   });
 
 export type ITarget = z.infer<typeof targetSchema>;

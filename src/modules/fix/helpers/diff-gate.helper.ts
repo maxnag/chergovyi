@@ -3,6 +3,27 @@ import { isAbsolute, matchesGlob } from 'node:path';
 import type { IFixSettings } from '../../targets/schemas/fix-settings.schema.js';
 
 /**
+ * Lock files of dependencies: a change of dependencies always changes one of them
+ *
+ * @type {readonly string[]}
+ */
+export const DEPENDENCY_LOCK_PATHS: readonly string[] = [
+  '**/pnpm-lock.yaml',
+  '**/package-lock.json',
+  '**/npm-shrinkwrap.json',
+  '**/yarn.lock',
+  '**/bun.lock',
+  '**/bun.lockb'
+];
+
+/**
+ * Manifests of dependencies and their locks
+ *
+ * @type {readonly string[]}
+ */
+export const DEPENDENCY_PATHS: readonly string[] = ['**/package.json', ...DEPENDENCY_LOCK_PATHS, '**/pnpm-workspace.yaml'];
+
+/**
  * Files a fix never changes, whatever the settings of the target say: CI, the settings of Claude Code and git hooks,
  * dependencies and their locks, configuration and secrets. A change of them waits for the owner
  *
@@ -13,14 +34,7 @@ export const FORBIDDEN_PATHS: readonly string[] = [
   '.github/**',
   '.claude/**',
   '.husky/**',
-  '**/package.json',
-  '**/pnpm-lock.yaml',
-  '**/package-lock.json',
-  '**/npm-shrinkwrap.json',
-  '**/yarn.lock',
-  '**/bun.lock',
-  '**/bun.lockb',
-  '**/pnpm-workspace.yaml',
+  ...DEPENDENCY_PATHS,
   '**/.env*',
   '**/*.config.*',
   '**/tsconfig*'

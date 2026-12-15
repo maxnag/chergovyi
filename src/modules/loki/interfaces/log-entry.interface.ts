@@ -71,4 +71,11 @@ export interface ILogEntry {
    * @var {string | undefined}
    */
   readonly stack?: string;
+
+  /**
+   * Version of the build that wrote the line (`service_version`)
+   *
+   * @var {string | undefined}
+   */
+  readonly version?: string;
 }

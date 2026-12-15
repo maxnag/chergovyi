@@ -176,8 +176,9 @@ export class FixScheduler implements OnApplicationShutdown {
 
   /**
    * Whether the fix of an incident may run now: it never ran; or within `FIX_MAX_RUNS_PER_INCIDENT` its last run was
-   * interrupted, abandoned by a process that died, or ended `already_fixed` or `failed` before the error was seen again.
-   * A fix that waits for the owner or is committed never runs again by itself
+   * interrupted, abandoned by a process that died, ended `already_fixed` or `failed` before the error was seen again,
+   * or its deployed fix did not help (`returned`). A fix that waits for the owner or is committed never runs again by
+   * itself
    *
    * @param {IIncident} incident
    *
@@ -196,6 +197,7 @@ export class FixScheduler implements OnApplicationShutdown {
 
     switch (fix.status) {
       case FixStatusEnum.INTERRUPTED:
+      case FixStatusEnum.RETURNED:
         return true;
       case FixStatusEnum.PLANNED:
         return Date.parse(fix.startedAt) < this.startedAtMs;

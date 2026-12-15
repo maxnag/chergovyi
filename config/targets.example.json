@@ -52,6 +52,12 @@
         "pullRequest": {
           "draft": false
         }
+      },
+      "deploy": {
+        "stop": [["./scripts/service.sh", "stop"]],
+        "install": [["pnpm", "install", "--frozen-lockfile"]],
+        "start": [["./scripts/service.sh", "start"]],
+        "tagPattern": "^v\\d+\\.\\d+\\.\\d+$"
       }
     }
   ]

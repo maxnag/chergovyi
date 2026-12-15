@@ -24,4 +24,11 @@ export interface IRecordedIncident {
    * @var {boolean}
    */
   readonly reopened: boolean;
+
+  /**
+   * Whether the occurrence is the return of the error of a verified fix: the fix became `returned`
+   *
+   * @var {boolean}
+   */
+  readonly returned: boolean;
 }
