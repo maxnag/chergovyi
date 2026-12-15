@@ -48,7 +48,10 @@
         "testPaths": ["**/*.spec.ts"],
         "regressionTest": "required",
         "testCommand": ["pnpm", "vitest", "run", "{files}"],
-        "conventionFiles": ["~/projects/conventions/code-style.md"]
+        "conventionFiles": ["~/projects/conventions/code-style.md"],
+        "pullRequest": {
+          "draft": false
+        }
       }
     }
   ]

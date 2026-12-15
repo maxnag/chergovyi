@@ -25,7 +25,9 @@ import { ChecksRunner } from './checks.runner.js';
 import { FixAgent } from './fix.agent.js';
 import { FixPipeline } from './fix.pipeline.js';
 import { LibraryDocsClient } from './library-docs.client.js';
+import { OwnerHandoffService } from './owner-handoff.service.js';
 import { PlanAgent } from './plan.agent.js';
+import { PullRequestPublisher } from './pull-request.publisher.js';
 import { WorktreeService } from './worktree.service.js';
 
 /**
@@ -92,6 +94,7 @@ describe('FixPipeline (unit)', () => {
   let fixAgent: DeepMocked<FixAgent>;
   let youTrackClient: DeepMocked<YouTrackClient>;
   let telegramNotifier: DeepMocked<TelegramNotifier>;
+  let pullRequestPublisher: DeepMocked<PullRequestPublisher>;
   let incidentsStore: IncidentsStore;
 
   /**
@@ -169,6 +172,7 @@ describe('FixPipeline (unit)', () => {
     youTrackClient = createMock<YouTrackClient>();
     youTrackClient.linkOf.mockImplementation(id => `https://tracker.example/issue/${id}`);
     telegramNotifier = createMock<TelegramNotifier>();
+    pullRequestPublisher = createMock<PullRequestPublisher>();
 
     const libraryDocsClient = createMock<LibraryDocsClient>();
 
@@ -181,6 +185,8 @@ describe('FixPipeline (unit)', () => {
       providers: [
         FixPipeline,
         IncidentsStore,
+        OwnerHandoffService,
+        { provide: PullRequestPublisher, useValue: pullRequestPublisher },
         { provide: WorktreeService, useValue: worktreeService },
         { provide: ChecksRunner, useValue: checksRunner },
         { provide: PlanAgent, useValue: planAgent },
@@ -499,6 +505,41 @@ describe('FixPipeline (unit)', () => {
 
       expect(worktreeService.create).not.toHaveBeenCalled();
       expect(await fixRecord()).toBeUndefined();
+    });
+
+    it('should tell the owner the commit waits for review and publish nothing when the target does not publish', async () => {
+      await subjectUnderTest.processIncident(target, incident, new AbortController().signal);
+
+      expect(pullRequestPublisher.publish).not.toHaveBeenCalled();
+      expect(messages()).toContain(
+        'Fix of SHOP-12 committed on fix/shop-12-payment-fails, waits for review\nhttps://tracker.example/issue/SHOP-12'
+      );
+    });
+
+    it('should publish the commit at once, without the message of a local commit, when the target publishes', async () => {
+      const publishing = targetFixture('/srv/shop', {
+        youTrack: { project: 'SHOP', tags: { autofix: '6-1', codeBug: '6-2', unknown: '6-3', needsOwner: '6-4' } },
+        fix: { ...FIX_SETTINGS, pullRequest: {} }
+      });
+
+      await subjectUnderTest.processIncident(publishing, incident, new AbortController().signal);
+
+      expect(pullRequestPublisher.publish).toHaveBeenCalledWith(publishing, incident.fingerprint);
+      expect((await fixRecord())?.status).toBe('committed');
+      expect(messages().some(text => text.includes('waits for review'))).toBe(false);
+    });
+
+    it('should not publish a fix that did not commit', async () => {
+      const publishing = targetFixture('/srv/shop', {
+        youTrack: { project: 'SHOP', tags: { autofix: '6-1', codeBug: '6-2', unknown: '6-3', needsOwner: '6-4' } },
+        fix: { ...FIX_SETTINGS, pullRequest: {} }
+      });
+
+      worktreeService.commit.mockRejectedValue(new Error('git commit ended with code 1: hook refused'));
+
+      await subjectUnderTest.processIncident(publishing, incident, new AbortController().signal);
+
+      expect(pullRequestPublisher.publish).not.toHaveBeenCalled();
     });
 
     it('should go on when the tracker fails, and still commit', async () => {

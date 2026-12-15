@@ -8,10 +8,16 @@ export enum FixStatusEnum {
   NEEDS_OWNER = 'needs_owner',
   /** The plan found the defect already fixed on the base branch */
   ALREADY_FIXED = 'already_fixed',
-  /** The fix could not run: git, the install or the agent failed */
+  /** The fix could not run: git, the installation or the agent failed */
   FAILED = 'failed',
   /** The watcher shut down during the fix */
   INTERRUPTED = 'interrupted',
-  /** The fix is committed on its branch and waits for the owner */
-  COMMITTED = 'committed'
+  /** The fix is committed on its branch: it waits for the owner, or for its pull request when the target publishes */
+  COMMITTED = 'committed',
+  /** The branch is pushed and its pull request is open */
+  PULL_REQUEST = 'pull_request',
+  /** The pull request is merged */
+  MERGED = 'merged',
+  /** The pull request is closed without a merge */
+  CLOSED = 'closed'
 }

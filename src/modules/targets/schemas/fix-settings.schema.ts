@@ -42,7 +42,15 @@ export const fixSettingsSchema = z
       `testCommand needs the argument ${TEST_FILES_PLACEHOLDER}`
     ),
     /** Files of the owner's conventions outside the repository (style, tests), added to the prompt of the fix */
-    conventionFiles: z.array(z.string().min(1)).default([])
+    conventionFiles: z.array(z.string().min(1)).default([]),
+    /** Push of a committed fix and its pull request on GitHub; without it a fix stays a local commit */
+    pullRequest: z
+      .object({
+        /** Whether the pull request opens as a draft */
+        draft: z.boolean().default(false)
+      })
+      .strict()
+      .optional()
   })
   .strict();
 

@@ -7,6 +7,7 @@ import { z } from 'zod';
 import { readJSONFile, writeJSONFile } from '../../../common/helpers/json-file.helper.js';
 import { resolveSettingPath } from '../../../common/helpers/path.helper.js';
 import type { IEnv } from '../../../config/env.schema.js';
+import { FixStatusEnum } from '../enums/fix-status.enum.js';
 import { IncidentKindEnum } from '../enums/incident-kind.enum.js';
 import { fingerprint } from '../helpers/fingerprint.helper.js';
 import { sanitize } from '../helpers/sanitize.helper.js';
@@ -51,6 +52,17 @@ export class IncidentsStore {
    */
   async findAll(): Promise<IIncident[]> {
     return [...(await this.load()).values()];
+  }
+
+  /**
+   * The incident of a fingerprint
+   *
+   * @param {string} key Fingerprint
+   *
+   * @returns {Promise<IIncident | undefined>}
+   */
+  async findOne(key: string): Promise<IIncident | undefined> {
+    return (await this.load()).get(key);
   }
 
   /**
@@ -123,6 +135,23 @@ export class IncidentsStore {
     await this.save();
 
     return incident;
+  }
+
+  /**
+   * Change fields of the fix of an incident; an incident without a fix gets a `planned` one started now
+   *
+   * @param {string} key Fingerprint
+   * @param {Partial<NonNullable<IIncident['fix']>>} changes
+   *
+   * @throws {Error} When no incident has the fingerprint
+   *
+   * @returns {Promise<IIncident>}
+   */
+  async updateFix(key: string, changes: Partial<NonNullable<IIncident['fix']>>): Promise<IIncident> {
+    const current = (await this.load()).get(key)?.fix;
+    const base = current ?? { status: FixStatusEnum.PLANNED, attempts: 0, startedAt: new Date().toISOString() };
+
+    return this.update(key, { fix: { ...base, ...changes } });
   }
 
   /**

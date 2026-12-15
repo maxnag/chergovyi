@@ -3,10 +3,10 @@ import { ConfigService } from '@nestjs/config';
 
 import type { IEnv } from '../../../config/env.schema.js';
 import { FixPipeline } from '../../fix/services/fix.pipeline.js';
-import { WorktreeService } from '../../fix/services/worktree.service.js';
 import { FixStatusEnum } from '../../incidents/enums/fix-status.enum.js';
 import { VerdictEnum } from '../../incidents/enums/verdict.enum.js';
 import { runsOf } from '../../incidents/helpers/fix-runs.helper.js';
+import { countOpenFixes } from '../../incidents/helpers/open-fixes.helper.js';
 import type { IIncident } from '../../incidents/schemas/incident.schema.js';
 import { IncidentsStore } from '../../incidents/services/incidents.store.js';
 import { RunKindEnum } from '../../limits/enums/run-kind.enum.js';
@@ -29,8 +29,8 @@ interface IFixCandidate extends IIncident {
 /**
  * Starts fixes outside the pass of the watcher, one at a time: a fix runs for many minutes, and the watcher keeps
  * reading Loki and checking health meanwhile. A fix starts only for a target with `fix`, without the pause file,
- * within `FIX_RUNS_PER_DAY` and while the target has fewer than `FIX_MAX_OPEN` branches of fixes. When the watcher
- * shuts down, the fix in progress is aborted and recorded as interrupted
+ * within `FIX_RUNS_PER_DAY` and while the target has fewer than `FIX_MAX_OPEN` open fixes by the journal (committed,
+ * or in an open pull request). When the watcher shuts down, the fix in progress is aborted and recorded as interrupted
  */
 @Injectable()
 export class FixScheduler implements OnApplicationShutdown {
@@ -64,7 +64,6 @@ export class FixScheduler implements OnApplicationShutdown {
 
   /**
    * @param {FixPipeline} fixPipeline
-   * @param {WorktreeService} worktreeService
    * @param {IncidentsStore} incidentsStore
    * @param {LimitsService} limitsService
    * @param {TargetsService} targetsService
@@ -72,7 +71,6 @@ export class FixScheduler implements OnApplicationShutdown {
    */
   constructor(
     private readonly fixPipeline: FixPipeline,
-    private readonly worktreeService: WorktreeService,
     private readonly incidentsStore: IncidentsStore,
     private readonly limitsService: LimitsService,
     private readonly targetsService: TargetsService,
@@ -123,7 +121,8 @@ export class FixScheduler implements OnApplicationShutdown {
       return;
     }
 
-    const candidates = this.candidatesOf(await this.incidentsStore.findAll(), targets);
+    const incidents = await this.incidentsStore.findAll();
+    const candidates = this.candidatesOf(incidents, targets);
     const fullTargets = new Set<string>();
 
     for (const incident of candidates) {
@@ -138,7 +137,7 @@ export class FixScheduler implements OnApplicationShutdown {
         continue;
       }
 
-      if ((await this.worktreeService.countOpenBranches(target)) >= this.configService.get('FIX_MAX_OPEN', { infer: true })) {
+      if (countOpenFixes(incidents, target.name) >= this.configService.get('FIX_MAX_OPEN', { infer: true })) {
         this.logger.debug({ message: 'FIX_MAX_OPEN reached', target: target.name });
         fullTargets.add(target.name);
         continue;

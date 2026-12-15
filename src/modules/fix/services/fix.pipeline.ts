@@ -26,7 +26,9 @@ import type { IPlanResult } from '../interfaces/plan-result.interface.js';
 import { ChecksRunner } from './checks.runner.js';
 import { FixAgent } from './fix.agent.js';
 import { LibraryDocsClient } from './library-docs.client.js';
+import { OwnerHandoffService } from './owner-handoff.service.js';
 import { PlanAgent } from './plan.agent.js';
+import { PullRequestPublisher } from './pull-request.publisher.js';
 import { WorktreeService } from './worktree.service.js';
 
 /**
@@ -48,7 +50,8 @@ const ENDED = 'Fix ended';
 /**
  * Takes one `code_bug` incident to a commit on a branch of its own: worktree, install, the checks of the untouched base,
  * plan, fix, diff gate, the regression test red without the fix and green with it, the checks of the target, the diff
- * gate again, the commit; the commit takes the tag needs-owner off the ticket.
+ * gate again, the commit; the commit takes the tag needs-owner off the ticket, and a target with `fix.pullRequest`
+ * publishes it at once.
  * The model writes the plan and the change; the code checks, commits and decides. A fix that cannot pass waits for
  * the owner: the stage Review, the tag needs-owner, a message
  */
@@ -67,6 +70,8 @@ export class FixPipeline {
    * @param {PlanAgent} planAgent
    * @param {FixAgent} fixAgent
    * @param {LibraryDocsClient} libraryDocsClient
+   * @param {OwnerHandoffService} ownerHandoffService
+   * @param {PullRequestPublisher} pullRequestPublisher
    * @param {IncidentsStore} incidentsStore
    * @param {YouTrackClient} youTrackClient
    * @param {TelegramNotifier} telegramNotifier
@@ -78,6 +83,8 @@ export class FixPipeline {
     private readonly planAgent: PlanAgent,
     private readonly fixAgent: FixAgent,
     private readonly libraryDocsClient: LibraryDocsClient,
+    private readonly ownerHandoffService: OwnerHandoffService,
+    private readonly pullRequestPublisher: PullRequestPublisher,
     private readonly incidentsStore: IncidentsStore,
     private readonly youTrackClient: YouTrackClient,
     private readonly telegramNotifier: TelegramNotifier,
@@ -110,7 +117,7 @@ export class FixPipeline {
     await this.incidentsStore.update(incident.fingerprint, {
       fix: { status: FixStatusEnum.NEEDS_OWNER, attempts: 0, reason, startedAt, endedAt: startedAt }
     });
-    await this.askOwner(target, incident, reason);
+    await this.ownerHandoffService.askOwner(target, incident, reason);
     this.logger.log({ message: ENDED, target: target.name, fingerprint: incident.fingerprint, status: FixStatusEnum.NEEDS_OWNER });
   }
 
@@ -473,11 +480,16 @@ export class FixPipeline {
         await this.youTrackClient.removeTag(incident.ticketId, needsOwner);
       }
     });
-    await this.telegramNotifier.send(
-      target.name,
-      `Fix of ${incident.ticketId} committed on ${worktree.branch}, waits for review\n${this.youTrackClient.linkOf(incident.ticketId)}`
-    );
     this.logger.log({ message: ENDED, target: target.name, fingerprint: incident.fingerprint, status: FixStatusEnum.COMMITTED, commit });
+
+    if (target.fix?.pullRequest) {
+      await this.pullRequestPublisher.publish(target, incident.fingerprint);
+    } else {
+      await this.telegramNotifier.send(
+        target.name,
+        `Fix of ${incident.ticketId} committed on ${worktree.branch}, waits for review\n${this.youTrackClient.linkOf(incident.ticketId)}`
+      );
+    }
 
     return { commit };
   }
@@ -499,7 +511,7 @@ export class FixPipeline {
     this.logger.log({ message: ENDED, target: target.name, fingerprint: incident.fingerprint, status });
 
     if (status === FixStatusEnum.NEEDS_OWNER) {
-      await this.askOwner(target, incident, clean);
+      await this.ownerHandoffService.askOwner(target, incident, clean);
     } else if (status === FixStatusEnum.ALREADY_FIXED) {
       const { project, stage } = target.youTrack;
 
@@ -511,35 +523,6 @@ export class FixPipeline {
     } else if (status === FixStatusEnum.FAILED) {
       await this.telegramNotifier.send(target.name, `Fix of ${incident.ticketId} failed: ${clean}`);
     }
-  }
-
-  /**
-   * Hand a fix to the owner: a comment, the stage Review, the tag needs-owner, a message
-   *
-   * @param {ITarget} target
-   * @param {IIncident & { ticketId: string }} incident
-   * @param {string} reason Masked
-   *
-   * @returns {Promise<void>}
-   */
-  private async askOwner(target: ITarget, incident: IIncident & { readonly ticketId: string }, reason: string): Promise<void> {
-    const { project, stage, tags } = target.youTrack;
-
-    try {
-      await this.youTrackClient.createComment(incident.ticketId, `The fix waits for the owner: ${reason}`);
-      await this.youTrackClient.updateStage(project, incident.ticketId, stage.field, stage.review);
-
-      if (tags.needsOwner) {
-        await this.youTrackClient.addTag(incident.ticketId, tags.needsOwner);
-      }
-    } catch (error) {
-      this.logger.warn({ message: 'Ticket update failed', ticket_id: incident.ticketId, error_message: (error as Error).message });
-    }
-
-    await this.telegramNotifier.send(
-      target.name,
-      `Fix of ${incident.ticketId} waits for the owner: ${reason.slice(0, 300)}\n${this.youTrackClient.linkOf(incident.ticketId)}`
-    );
   }
 
   /**
@@ -567,10 +550,7 @@ export class FixPipeline {
    * @returns {Promise<void>}
    */
   private async record(incident: IIncident, changes: Partial<NonNullable<IIncident['fix']>>): Promise<void> {
-    const current = (await this.incidentsStore.findAll()).find(candidate => candidate.fingerprint === incident.fingerprint)?.fix;
-    const base = current ?? { status: FixStatusEnum.PLANNED, attempts: 0, startedAt: new Date().toISOString() };
-
-    await this.incidentsStore.update(incident.fingerprint, { fix: { ...base, ...changes } });
+    await this.incidentsStore.updateFix(incident.fingerprint, changes);
   }
 
   /**

@@ -10,6 +10,8 @@ import { runCommand } from '../../../common/helpers/run-command.helper.js';
 import { safeEnvironment } from '../../../common/helpers/safe-env.helper.js';
 import type { IEnv } from '../../../config/env.schema.js';
 import { AgentRunnersService } from '../../agent/services/agent-runners.service.js';
+import { repositoryOf } from '../../github/helpers/repository.helper.js';
+import { GitHubClient } from '../../github/services/git-hub.client.js';
 import { HealthChecker } from '../../health/services/health.checker.js';
 import { LokiClient } from '../../loki/services/loki.client.js';
 import type { ITarget } from '../../targets/schemas/target.schema.js';
@@ -37,6 +39,7 @@ export class PreflightService {
    * @param {HealthChecker} healthChecker
    * @param {YouTrackClient} youTrackClient
    * @param {AgentRunnersService} agentRunnersService
+   * @param {GitHubClient} gitHubClient
    * @param {ConfigService<IEnv, true>} configService
    */
   constructor(
@@ -46,6 +49,7 @@ export class PreflightService {
     private readonly healthChecker: HealthChecker,
     private readonly youTrackClient: YouTrackClient,
     private readonly agentRunnersService: AgentRunnersService,
+    private readonly gitHubClient: GitHubClient,
     private readonly configService: ConfigService<IEnv, true>
   ) {}
 
@@ -154,8 +158,8 @@ export class PreflightService {
   }
 
   /**
-   * The stage field of a target with `fix` has the values a fix sets. A token that cannot see the values only warns:
-   * YouTrack tells when a fix sets them
+   * The stage field of a target with `fix` has the values a fix sets, `done` too when it publishes pull requests. A
+   * token that cannot see the values only warns: YouTrack tells when a fix sets them
    *
    * @param {ITarget} target
    *
@@ -164,7 +168,7 @@ export class PreflightService {
    * @returns {Promise<string[]>}
    */
   private async validateStages(target: ITarget): Promise<string[]> {
-    const { field, develop, review } = target.youTrack.stage;
+    const { field, develop, review, done } = target.youTrack.stage;
     const values = await this.youTrackClient.findFieldValues(field);
 
     if (values.size === 0) {
@@ -173,14 +177,15 @@ export class PreflightService {
       return [];
     }
 
-    return [develop, review]
+    return [develop, review, ...(target.fix?.pullRequest ? [done] : [])]
       .filter(value => !values.has(value))
       .map(value => `${target.name}: the field ${field} has no value ${value}, which a fix sets`);
   }
 
   /**
-   * A target with `fix` has `origin`, the folder of worktrees lies outside every git repository (Claude Code would
-   * read the instructions of a repository above the worktree), and its convention files can be read
+   * A target with `fix` has `origin` (on GitHub, seen by the token, when it publishes pull requests), the folder of
+   * worktrees lies outside every git repository (Claude Code would read the instructions of a repository above the
+   * worktree), and its convention files can be read
    *
    * @param {ITarget} target
    *
@@ -198,6 +203,8 @@ export class PreflightService {
 
     if (origin.code !== 0) {
       problems.push(`${target.name}: the repository has no remote origin, which a fix starts from`);
+    } else if (target.fix?.pullRequest) {
+      problems.push(...(await this.validatePullRequests(target, origin.stdout)));
     }
 
     const folder = await this.existingFolderOf(resolveSettingPath(this.configService.get('CHERGOVYI_WORKTREES_DIR', { infer: true })));
@@ -213,6 +220,28 @@ export class PreflightService {
     }
 
     return [...problems, ...(await this.validateConventionFiles(target))];
+  }
+
+  /**
+   * A target with `fix.pullRequest`: `GITHUB_TOKEN` is set, `origin` is on GitHub, and the token sees the repository
+   *
+   * @param {ITarget} target
+   * @param {string} origin Address of `origin`
+   *
+   * @returns {Promise<string[]>}
+   */
+  private async validatePullRequests(target: ITarget, origin: string): Promise<string[]> {
+    if (!this.configService.get('GITHUB_TOKEN', { infer: true })) {
+      return [`${target.name}: GITHUB_TOKEN is not set, which fix.pullRequest needs`];
+    }
+
+    try {
+      await this.gitHubClient.findRepository(repositoryOf(origin));
+
+      return [];
+    } catch (error) {
+      return [`${target.name}: fix.pullRequest: ${(error as Error).message}`];
+    }
   }
 
   /**

@@ -162,4 +162,64 @@ describe('IncidentsStore (unit)', () => {
       await expect(subjectUnderTest.update('nope', {})).rejects.toThrow('No incident nope');
     });
   });
+
+  describe('findOne', () => {
+    it('should give the incident of a fingerprint, or nothing', async () => {
+      const { incident } = await subjectUnderTest.create(observation());
+
+      expect((await subjectUnderTest.findOne(incident.fingerprint))?.count).toBe(1);
+      expect(await subjectUnderTest.findOne('nope')).toBeUndefined();
+    });
+  });
+
+  describe('updateFix', () => {
+    it('should merge the changes into the fix and keep its other fields', async () => {
+      const { incident } = await subjectUnderTest.create(observation());
+
+      await subjectUnderTest.update(incident.fingerprint, {
+        fix: { status: 'committed' as never, attempts: 1, branch: 'fix/shop-1-a', startedAt: '2026-01-01T10:00:00.000Z' }
+      });
+
+      const updated = await subjectUnderTest.updateFix(incident.fingerprint, {
+        status: 'pull_request' as never,
+        pullRequest: { number: 7, url: 'https://github.com/acme/shop/pull/7' }
+      });
+
+      expect(updated.fix).toEqual({
+        status: 'pull_request',
+        attempts: 1,
+        branch: 'fix/shop-1-a',
+        startedAt: '2026-01-01T10:00:00.000Z',
+        pullRequest: { number: 7, url: 'https://github.com/acme/shop/pull/7' }
+      });
+    });
+
+    it('should start a planned fix for an incident without one', async () => {
+      const { incident } = await subjectUnderTest.create(observation());
+
+      expect((await subjectUnderTest.updateFix(incident.fingerprint, { attempts: 1 })).fix).toMatchObject({
+        status: 'planned',
+        attempts: 1
+      });
+    });
+
+    it('should refuse an unknown incident', async () => {
+      await expect(subjectUnderTest.updateFix('nope', {})).rejects.toThrow('No incident nope');
+    });
+
+    it('should save the fields of a pull request in the journal file', async () => {
+      const { incident } = await subjectUnderTest.create(observation());
+
+      await subjectUnderTest.updateFix(incident.fingerprint, {
+        status: 'merged' as never,
+        pullRequest: { number: 7, url: 'https://github.com/acme/shop/pull/7' },
+        publishAttempts: 1,
+        mergedAt: '2026-01-02T10:00:00.000Z'
+      });
+
+      const saved = JSON.parse(await readFile(join(stateDir, 'incidents.json'), 'utf8')) as { incidents: { fix: unknown }[] };
+
+      expect(saved.incidents[0]?.fix).toMatchObject({ status: 'merged', publishAttempts: 1, mergedAt: '2026-01-02T10:00:00.000Z' });
+    });
+  });
 });

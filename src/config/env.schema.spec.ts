@@ -60,6 +60,20 @@ describe('envSchema', () => {
     });
   });
 
+  it('should fill the defaults of pull requests and of the author of a commit of a fix', () => {
+    expect(envSchema.parse({})).toMatchObject({ PULL_REQUEST_POLL_MS: 600_000, FIX_COMMIT_NAME: 'Chergovyi' });
+    expect(envSchema.parse({ GITHUB_TOKEN: '', FIX_COMMIT_EMAIL: '' })).toMatchObject({
+      GITHUB_TOKEN: undefined,
+      FIX_COMMIT_EMAIL: undefined
+    });
+  });
+
+  it('should take an e-mail address of the author of a commit of a fix, and refuse what is not one', () => {
+    expect(envSchema.parse({ FIX_COMMIT_EMAIL: 'oncall@example.org' }).FIX_COMMIT_EMAIL).toBe('oncall@example.org');
+    expect(() => envSchema.parse({ FIX_COMMIT_EMAIL: 'oncall' })).toThrow();
+    expect(() => envSchema.parse({ PULL_REQUEST_POLL_MS: '0' })).toThrow();
+  });
+
   it('should drop the trailing slash of the YouTrack address', () => {
     expect(envSchema.parse({ YOUTRACK_URL: 'https://tracker.example/' }).YOUTRACK_URL).toBe('https://tracker.example');
   });

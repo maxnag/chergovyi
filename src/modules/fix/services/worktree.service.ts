@@ -35,6 +35,13 @@ const QUOTED_OUTPUT = 300;
 const RENAMED_STATUS = /^[RC]/;
 
 /**
+ * Name of a branch git may push without surprise: letters, digits and `/._-`
+ *
+ * @type {RegExp}
+ */
+const SAFE_BRANCH = /^[\w./-]+$/;
+
+/**
  * Worktrees and branches of fixes in the repository of a target. Branches and worktrees are made here and never
  * deleted: removing them is the owner's work
  */
@@ -120,7 +127,8 @@ export class WorktreeService {
   }
 
   /**
-   * Commit the files of a fix with the hooks of the target; never `--no-verify`
+   * Commit the files of a fix with the hooks of the target; never `--no-verify`. With `FIX_COMMIT_EMAIL` the author
+   * and the committer are the watcher, without a signature
    *
    * @param {string} worktree
    * @param {readonly string[]} files
@@ -134,7 +142,7 @@ export class WorktreeService {
     await this.git(worktree, ['add', '-A', '--', ...files]);
     await this.git(
       worktree,
-      ['commit', ...paragraphs.flatMap(paragraph => ['-m', paragraph])],
+      [...this.identityOptions(), 'commit', ...paragraphs.flatMap(paragraph => ['-m', paragraph])],
       [],
       this.configService.get('FIX_CHECK_TIMEOUT_MS', { infer: true })
     );
@@ -174,25 +182,98 @@ export class WorktreeService {
   }
 
   /**
-   * Local branches of fixes in the repository of a target that hold work not in `origin/<baseBranch>`: a branch
-   * without a commit of its own (the plan stopped) and a branch already merged are not open. The owner closes a fix
-   * by merging or deleting its branch
+   * Whether the repository of a target has a local branch
+   *
+   * @param {ITarget} target
+   * @param {string} branch
+   *
+   * @returns {Promise<boolean>}
+   */
+  async hasBranch(target: ITarget, branch: string): Promise<boolean> {
+    const result = await runCommand({
+      argv: ['git', 'rev-parse', '--verify', '--quiet', `refs/heads/${branch}`],
+      cwd: target.repositoryPath,
+      timeoutMs: this.configService.get('COMMAND_TIMEOUT_MS', { infer: true }),
+      env: this.environment()
+    });
+
+    return result.code === 0;
+  }
+
+  /**
+   * Address of `origin` of the repository of a target
    *
    * @param {ITarget} target
    *
+   * @throws {Error} When the repository has no `origin`
+   *
+   * @returns {Promise<string>}
+   */
+  async findOrigin(target: ITarget): Promise<string> {
+    return (await this.git(target.repositoryPath, ['remote', 'get-url', 'origin'])).stdout.trim();
+  }
+
+  /**
+   * Subject of the last commit of a branch of a fix
+   *
+   * @param {ITarget} target
+   * @param {string} branch
+   *
    * @throws {Error} When git fails
    *
-   * @returns {Promise<number>}
+   * @returns {Promise<string>}
    */
-  async countOpenBranches(target: ITarget): Promise<number> {
-    const { stdout } = await this.git(target.repositoryPath, [
-      'for-each-ref',
-      '--format=%(refname:short)',
-      `--no-merged=origin/${target.fix?.baseBranch ?? 'main'}`,
-      `refs/heads/${FIX_BRANCH_PREFIX}`
+  async findSubject(target: ITarget, branch: string): Promise<string> {
+    return (await this.git(target.repositoryPath, ['log', '-1', '--format=%s', `refs/heads/${branch}`])).stdout.trim();
+  }
+
+  /**
+   * What a branch of a fix adds to the latest `origin/<baseBranch>`: the diff without context and the changed files
+   *
+   * @param {ITarget} target
+   * @param {string} branch
+   *
+   * @throws {Error} When git fails
+   *
+   * @returns {Promise<{ diff: string, files: string[] }>}
+   */
+  async diffAgainstBase(target: ITarget, branch: string): Promise<{ diff: string; files: string[] }> {
+    const baseBranch = target.fix?.baseBranch ?? 'main';
+    const range = `origin/${baseBranch}...refs/heads/${branch}`;
+
+    await this.git(target.repositoryPath, ['fetch', 'origin', baseBranch], [SSH_AGENT_VARIABLE]);
+
+    const [diff, names] = await Promise.all([
+      this.git(target.repositoryPath, ['diff', '--unified=0', '--no-color', '--no-ext-diff', '--no-textconv', range]),
+      this.git(target.repositoryPath, ['diff', '--name-only', '-z', range])
     ]);
 
-    return stdout.split('\n').filter(Boolean).length;
+    return { diff: diff.stdout, files: names.stdout.split('\0').filter(Boolean) };
+  }
+
+  /**
+   * Push a branch of a fix to a branch of the same name on `origin`: an explicit refspec, never `--force` or
+   * `--no-verify`, so the `pre-push` hooks of the target run. Over the SSH agent of the machine; a remote that asks
+   * for a password fails at once
+   *
+   * @param {ITarget} target
+   * @param {string} branch
+   *
+   * @throws {Error} When the branch is not of a fix, or git or a hook refuses
+   *
+   * @returns {Promise<void>}
+   */
+  async push(target: ITarget, branch: string): Promise<void> {
+    if (!branch.startsWith(FIX_BRANCH_PREFIX) || !SAFE_BRANCH.test(branch)) {
+      throw new Error(`${branch} is not a branch of a fix`);
+    }
+
+    await this.git(
+      target.repositoryPath,
+      ['push', 'origin', `refs/heads/${branch}:refs/heads/${branch}`],
+      [SSH_AGENT_VARIABLE],
+      this.configService.get('FIX_CHECK_TIMEOUT_MS', { infer: true })
+    );
   }
 
   /**
@@ -211,14 +292,8 @@ export class WorktreeService {
     for (let attempt = 1; attempt <= MAX_NAME_TRIES; attempt += 1) {
       const branch = attempt === 1 ? name : `${name}-${attempt}`;
       const path = join(root, branch.replaceAll('/', '-'));
-      const known = await runCommand({
-        argv: ['git', 'rev-parse', '--verify', '--quiet', `refs/heads/${branch}`],
-        cwd: target.repositoryPath,
-        timeoutMs: this.configService.get('COMMAND_TIMEOUT_MS', { infer: true }),
-        env: this.environment()
-      });
 
-      if (known.code !== 0 && !(await this.exists(path))) {
+      if (!(await this.hasBranch(target, branch)) && !(await this.exists(path))) {
         return { branch, path };
       }
     }
@@ -266,10 +341,36 @@ export class WorktreeService {
     if (result.code !== 0) {
       const quoted = (result.stderr || result.stdout).trim().slice(-QUOTED_OUTPUT);
 
-      throw new Error(`git ${args[0] ?? ''} ended with code ${result.code}: ${quoted}`);
+      const subcommand = args.find((arg, index) => !arg.startsWith('-') && args[index - 1] !== '-c') ?? '';
+
+      throw new Error(`git ${subcommand} ended with code ${result.code}: ${quoted}`);
     }
 
     return result;
+  }
+
+  /**
+   * Options of git that make the watcher the author and the committer of a commit, without a signature: the key of
+   * the machine's owner never signs a commit under another address. Nothing without `FIX_COMMIT_EMAIL`. Options of
+   * the command, not variables: the hooks of the target see the same environment as before
+   *
+   * @returns {string[]}
+   */
+  private identityOptions(): string[] {
+    const email = this.configService.get('FIX_COMMIT_EMAIL', { infer: true });
+
+    if (!email) {
+      return [];
+    }
+
+    return [
+      '-c',
+      `user.name=${this.configService.get('FIX_COMMIT_NAME', { infer: true })}`,
+      '-c',
+      `user.email=${email}`,
+      '-c',
+      'commit.gpgsign=false'
+    ];
   }
 
   /**
