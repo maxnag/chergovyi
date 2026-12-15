@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.6.0](https://github.com/maxnag/chergovyi/compare/v0.5.0...v0.6.0) (2026-12-15)
+
+
+### Features
+
+* **fix:** push committed fixes and follow their pull requests on GitHub ([#17](https://github.com/maxnag/chergovyi/issues/17)) ([6441c54](https://github.com/maxnag/chergovyi/commit/6441c54216cc396db676b97a6858b6cb5e9fa360))
+
 ## [0.5.0](https://github.com/maxnag/chergovyi/compare/v0.4.0...v0.5.0) (2026-12-13)
 
 
