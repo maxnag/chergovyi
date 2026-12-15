@@ -8,7 +8,6 @@ import { incidentFixture } from '../../../../test/fixtures/incident.fixture.js';
 import { targetFixture } from '../../../../test/fixtures/target.fixture.js';
 import { configByKey } from '../../../../test/helpers/config.helper.js';
 import { FixPipeline } from '../../fix/services/fix.pipeline.js';
-import { WorktreeService } from '../../fix/services/worktree.service.js';
 import type { IIncident } from '../../incidents/schemas/incident.schema.js';
 import { IncidentsStore } from '../../incidents/services/incidents.store.js';
 import { LimitsService } from '../../limits/services/limits.service.js';
@@ -41,7 +40,6 @@ describe('FixScheduler (unit)', () => {
   let moduleFixture: TestingModule;
   let subjectUnderTest: FixScheduler;
   let fixPipeline: DeepMocked<FixPipeline>;
-  let worktreeService: DeepMocked<WorktreeService>;
   let incidentsStore: DeepMocked<IncidentsStore>;
   let limitsService: DeepMocked<LimitsService>;
 
@@ -58,8 +56,6 @@ describe('FixScheduler (unit)', () => {
   beforeEach(async () => {
     fixPipeline = createMock<FixPipeline>();
     fixPipeline.needsOwnerAtOnce.mockImplementation(incident => Boolean(incident.suspiciousInput));
-    worktreeService = createMock<WorktreeService>();
-    worktreeService.countOpenBranches.mockResolvedValue(0);
     incidentsStore = createMock<IncidentsStore>();
     incidentsStore.findAll.mockResolvedValue([defect()]);
     limitsService = createMock<LimitsService>();
@@ -73,7 +69,6 @@ describe('FixScheduler (unit)', () => {
       providers: [
         FixScheduler,
         { provide: FixPipeline, useValue: fixPipeline },
-        { provide: WorktreeService, useValue: worktreeService },
         { provide: IncidentsStore, useValue: incidentsStore },
         { provide: LimitsService, useValue: limitsService },
         { provide: TargetsService, useValue: createMock<TargetsService>({ findAll: async () => Promise.resolve(TARGETS) }) },
@@ -230,16 +225,38 @@ describe('FixScheduler (unit)', () => {
     expect(fixPipeline.processIncident).not.toHaveBeenCalled();
   });
 
-  it('should skip a target with FIX_MAX_OPEN branches of fixes still open', async () => {
-    worktreeService.countOpenBranches.mockResolvedValue(3);
+  /**
+   * A fix of the target `shop` in the journal, apart from the candidate
+   *
+   * @param {string} fingerprint
+   * @param {string} status
+   * @param {string} targetName
+   *
+   * @returns {IIncident}
+   */
+  function fixOf(fingerprint: string, status: string, targetName = 'shop'): IIncident {
+    return defect({ fingerprint, targetName, fix: { status: status as never, attempts: 1, startedAt: '2026-01-01T09:00:00.000Z' } });
+  }
+
+  it('should skip a target with FIX_MAX_OPEN open fixes in the journal, committed or in a pull request', async () => {
+    incidentsStore.findAll.mockResolvedValue([defect(), fixOf('f1', 'committed'), fixOf('f2', 'pull_request'), fixOf('f3', 'committed')]);
+
     await startAndWait();
 
     expect(fixPipeline.processIncident).not.toHaveBeenCalled();
     expect(limitsService.acquireRun).not.toHaveBeenCalled();
   });
 
-  it('should take a target with fewer open branches than FIX_MAX_OPEN', async () => {
-    worktreeService.countOpenBranches.mockResolvedValue(2);
+  it('should not count merged, closed or unfinished fixes, nor the fixes of another target, as open', async () => {
+    incidentsStore.findAll.mockResolvedValue([
+      defect(),
+      fixOf('f1', 'committed'),
+      fixOf('f2', 'pull_request'),
+      fixOf('f3', 'merged'),
+      fixOf('f4', 'closed'),
+      fixOf('f5', 'needs_owner'),
+      fixOf('f6', 'committed', 'blog')
+    ]);
 
     await startAndWait();
 

@@ -48,6 +48,17 @@ describe('targetSchema', () => {
     expect(target.youTrack.stage).toMatchObject({ develop: 'Develop', review: 'Review' });
   });
 
+  it('should publish no pull request without fix.pullRequest, and open none as a draft by default', () => {
+    expect(targetSchema.parse({ ...TARGET, fix: FIX }).fix?.pullRequest).toBeUndefined();
+    expect(targetSchema.parse({ ...TARGET, fix: { ...FIX, pullRequest: {} } }).fix?.pullRequest).toEqual({ draft: false });
+    expect(targetSchema.parse({ ...TARGET, fix: { ...FIX, pullRequest: { draft: true } } }).fix?.pullRequest).toEqual({ draft: true });
+  });
+
+  it('should refuse an unknown key of fix.pullRequest, and pullRequest outside fix', () => {
+    expect(() => targetSchema.parse({ ...TARGET, fix: { ...FIX, pullRequest: { autoMerge: true } } })).toThrow();
+    expect(() => targetSchema.parse({ ...TARGET, fix: FIX, pullRequest: {} })).toThrow('Unrecognized key');
+  });
+
   it('should take a target without a fix, as before', () => {
     expect(
       targetSchema.parse({ ...TARGET, youTrack: { project: 'SHOP', tags: { autofix: '6-1', codeBug: '6-2', unknown: '6-3' } } }).fix

@@ -120,11 +120,23 @@ export const envSchema = z
     /** Fixes started in a sliding day, all targets together */
     FIX_RUNS_PER_DAY: positiveInt(3),
 
-    /** Branches of fixes of one target not yet closed by the owner; no new fix starts past them */
+    /** Open fixes of one target by the journal, committed or in an open pull request; no new fix starts past them */
     FIX_MAX_OPEN: positiveInt(3),
 
     /** Key of Context7 for the documentation of libraries the watcher fetches for a fix; never given to the agent */
     CONTEXT7_API_KEY: optionalString(),
+
+    /** Name of the author and committer of a commit of a fix; it applies with `FIX_COMMIT_EMAIL` */
+    FIX_COMMIT_NAME: z.preprocess(emptyToUndefined, z.string().min(1).default('Chergovyi')),
+
+    /** Address of the author and committer of a commit of a fix; without it git takes the machine's own */
+    FIX_COMMIT_EMAIL: z.preprocess(emptyToUndefined, z.email().optional()),
+
+    /** Token of GitHub for pull requests of fixes; required by a target with `fix.pullRequest`, never given to git */
+    GITHUB_TOKEN: optionalString(),
+
+    /** 10 minutes — pull requests of fixes are published and read at most this often */
+    PULL_REQUEST_POLL_MS: positiveInt(600_000),
 
     /** Folder of the worktrees of fixes; it must lie outside every git repository */
     CHERGOVYI_WORKTREES_DIR: z.preprocess(emptyToUndefined, z.string().default('~/.chergovyi/worktrees')),

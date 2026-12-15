@@ -5,7 +5,8 @@ lines of the projects it looks after from their Loki, checks their health, group
 journal, and has Claude Code sort each new incident headless. The agent answers by a JSON Schema; the watcher checks
 the answer, opens a YouTrack ticket for a defect or an unclear case, and tells the owner through its own Telegram bot.
 For a target with a `fix` block, a `code_bug` with a ticket is then fixed in a worktree of its own: a plan, a change,
-the checks of the target, a commit on a local branch for the owner's review.
+the checks of the target, a commit on a branch of its own. With `fix.pullRequest` the watcher pushes the branch, opens
+a pull request on GitHub and follows it until the owner merges or closes it.
 
 ## Commands
 
@@ -36,12 +37,13 @@ src/modules/limits/            pause file state/PAUSE, sorting runs per hour, fi
 src/modules/agent/             contract of a task and a runner; the runner of each task by its setting
 src/modules/agent/runners/     runners: claude-code (claude -p: own profile, one way to sign in, tools, limits, schema)
 src/modules/triage/            the sorting agent, its prompt and the check of its answer
-src/modules/fix/               fixes: worktree and commit, commands of the target, plan and fix agents, diff gate,
-                               documentation of libraries, the pipeline of one fix
+src/modules/fix/               fixes: worktree, commit and push, commands of the target, plan and fix agents, diff
+                               gate, privacy gate, documentation of libraries, the pipeline of one fix, its pull request
+src/modules/github/            GitHub REST: pull requests; owner/repo from the address of origin
 src/modules/tickets/           YouTrack REST: tickets, comments, tags and fields check; ticket text, inert Markdown
 src/modules/notify/            the watcher's Telegram bot, send only
 src/modules/preflight/         checks before the start
-src/modules/watcher/           the loop; the scheduler of fixes, outside the passes
+src/modules/watcher/           the loop; the scheduler of fixes and the poll of pull requests, outside the passes
 src/cli/                       commands
 agent-home/                    profile of the agent (CLAUDE_CONFIG_DIR): rules, permissions, guard hook
 config/                        mcp.agent.json, targets.example.json; real targets in targets.local.json
@@ -67,11 +69,16 @@ live in a temporary folder, the prompt of the sorting agent is guarded by a snap
 - A fix never changes CI, dependencies, configuration, secrets or the owner's paths (`diff-gate.helper.ts`): the
   watcher checks the changed files before the checks of the target run and again before the commit. Commands of a
   target are argv from its settings, run by the watcher with only the machine variables (`safeEnvironment`); the
-  commit runs the target's hooks. Branches and worktrees of fixes are never deleted by the code.
+  commit runs the target's hooks. Branches and worktrees of fixes are never deleted by the code, in git or on GitHub.
+- The watcher pushes and opens pull requests, never the agent (`PullRequestPublisher`): only a `fix/` branch the
+  journal knows, an explicit refspec over the SSH agent, the target's `pre-push` hooks on, never `--force`. The lines
+  the fix adds pass the privacy gate (`privacy-gate.helper.ts`) before the push. `GITHUB_TOKEN` lives only in
+  `GitHubClient`. Open fixes for `FIX_MAX_OPEN` are counted in the journal (`committed`, `pull_request`); a merge is
+  read from GitHub, never from git.
 - A task never names its runner, tools or schema format: it asks `AgentRunnersService.forTask()`, and the runner checks
   the answer by the task's Zod schema. Every runner passes the shared suite `test/agent-runner.contract.ts`.
 - The agent gets one way to sign in (the subscription before an API key) and a short list of machine variables, never
-  the tokens of YouTrack or the bot (`ClaudeCodeRunner`).
+  the tokens of YouTrack, GitHub or the bot (`ClaudeCodeRunner`).
 - A run of the agent keeps no memory, session or history of prompts: it starts from nothing, and what outlives it (the
   journal, a ticket, a message) is written by the watcher. For Claude Code the runner turns them off, and its profile
   turns auto memory off too.

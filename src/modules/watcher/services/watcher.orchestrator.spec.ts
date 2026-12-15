@@ -24,6 +24,7 @@ import { DiscoverService } from '../../targets/services/discover.service.js';
 import { YouTrackClient } from '../../tickets/services/you-track.client.js';
 import { TriageAgent } from '../../triage/services/triage.agent.js';
 import { FixScheduler } from './fix.scheduler.js';
+import { PullRequestWatcher } from './pull-request.watcher.js';
 import { WatcherOrchestrator } from './watcher.orchestrator.js';
 
 /**
@@ -57,6 +58,7 @@ describe('WatcherOrchestrator (unit)', () => {
   let youTrackClient: DeepMocked<YouTrackClient>;
   let telegramNotifier: DeepMocked<TelegramNotifier>;
   let fixScheduler: DeepMocked<FixScheduler>;
+  let pullRequestWatcher: DeepMocked<PullRequestWatcher>;
   let worktreeService: DeepMocked<WorktreeService>;
   let incidentsStore: IncidentsStore;
 
@@ -108,6 +110,7 @@ describe('WatcherOrchestrator (unit)', () => {
     telegramNotifier = createMock<TelegramNotifier>();
     telegramNotifier.send.mockResolvedValue(undefined);
     fixScheduler = createMock<FixScheduler>();
+    pullRequestWatcher = createMock<PullRequestWatcher>();
     worktreeService = createMock<WorktreeService>();
     worktreeService.isChangedLocally.mockResolvedValue(false);
 
@@ -136,6 +139,7 @@ describe('WatcherOrchestrator (unit)', () => {
         { provide: YouTrackClient, useValue: youTrackClient },
         { provide: TelegramNotifier, useValue: telegramNotifier },
         { provide: FixScheduler, useValue: fixScheduler },
+        { provide: PullRequestWatcher, useValue: pullRequestWatcher },
         { provide: WorktreeService, useValue: worktreeService },
         { provide: ConfigService, useValue: configService }
       ]
@@ -369,6 +373,13 @@ describe('WatcherOrchestrator (unit)', () => {
       await runPass();
 
       expect(fixScheduler.startNext).toHaveBeenCalledTimes(2);
+    });
+
+    it('should ask for the next poll of pull requests at the end of every pass, without waiting for it', async () => {
+      await runPass();
+      await runPass();
+
+      expect(pullRequestWatcher.startNext).toHaveBeenCalledTimes(2);
     });
 
     it('should tell the owner the target is up again in words of the state, not of the problem', async () => {

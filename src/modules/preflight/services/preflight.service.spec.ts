@@ -7,6 +7,7 @@ import { targetFixture } from '../../../../test/fixtures/target.fixture.js';
 import { configByKey } from '../../../../test/helpers/config.helper.js';
 import { runCommand } from '../../../common/helpers/run-command.helper.js';
 import { AgentRunnersService } from '../../agent/services/agent-runners.service.js';
+import { GitHubClient } from '../../github/services/git-hub.client.js';
 import { HealthChecker } from '../../health/services/health.checker.js';
 import { LokiClient } from '../../loki/services/loki.client.js';
 import { DiscoverService } from '../../targets/services/discover.service.js';
@@ -19,9 +20,11 @@ vi.mock('../../../common/helpers/run-command.helper.js', () => ({ runCommand: vi
 /**
  * A fictional target with fixes on
  *
+ * @param {Readonly<Record<string, unknown>>} settings Changes of the fix settings as the owner writes them
+ *
  * @returns {ReturnType<typeof targetFixture>}
  */
-function fixTarget(): ReturnType<typeof targetFixture> {
+function fixTarget(settings: Readonly<Record<string, unknown>> = {}): ReturnType<typeof targetFixture> {
   return targetFixture(process.cwd(), {
     youTrack: { project: 'SHOP', tags: { autofix: '6-1', codeBug: '6-2', unknown: '6-3', needsOwner: '6-4' } },
     fix: {
@@ -29,7 +32,8 @@ function fixTarget(): ReturnType<typeof targetFixture> {
       install: [['tool', 'install']],
       checks: [['tool', 'check']],
       testPaths: ['**/*.spec.ts'],
-      testCommand: ['tool', 'test', '{files}']
+      testCommand: ['tool', 'test', '{files}'],
+      ...settings
     }
   });
 }
@@ -39,14 +43,15 @@ function fixTarget(): ReturnType<typeof targetFixture> {
  *
  * @param {boolean} hasOrigin
  * @param {boolean} worktreesInsideRepository
+ * @param {string} origin Address of `origin`
  *
  * @returns {void}
  */
-function answerGit(hasOrigin: boolean, worktreesInsideRepository: boolean): void {
+function answerGit(hasOrigin: boolean, worktreesInsideRepository: boolean, origin = 'git@example.invalid:shop.git'): void {
   vi.mocked(runCommand).mockImplementation(async request =>
     Promise.resolve(
       request.argv.includes('get-url')
-        ? { code: hasOrigin ? 0 : 2, stdout: hasOrigin ? 'git@example.invalid:shop.git' : '', stderr: '', timedOut: false }
+        ? { code: hasOrigin ? 0 : 2, stdout: hasOrigin ? `${origin}\n` : '', stderr: '', timedOut: false }
         : { code: worktreesInsideRepository ? 0 : 128, stdout: worktreesInsideRepository ? 'true\n' : '', stderr: '', timedOut: false }
     )
   );
@@ -73,6 +78,7 @@ describe('PreflightService (unit)', () => {
   let youTrackClient: DeepMocked<YouTrackClient>;
   let agentRunnersService: DeepMocked<AgentRunnersService>;
   let healthChecker: DeepMocked<HealthChecker>;
+  let gitHubClient: DeepMocked<GitHubClient>;
 
   /**
    * Build the service with the given variables
@@ -97,6 +103,7 @@ describe('PreflightService (unit)', () => {
         { provide: HealthChecker, useValue: healthChecker },
         { provide: YouTrackClient, useValue: youTrackClient },
         { provide: AgentRunnersService, useValue: agentRunnersService },
+        { provide: GitHubClient, useValue: gitHubClient },
         { provide: ConfigService, useValue: configService }
       ]
     }).compile();
@@ -119,6 +126,8 @@ describe('PreflightService (unit)', () => {
     agentRunnersService.validateAll.mockResolvedValue([]);
     healthChecker = createMock<HealthChecker>();
     healthChecker.check.mockResolvedValue({ ok: true });
+    gitHubClient = createMock<GitHubClient>();
+    gitHubClient.findRepository.mockResolvedValue();
     await build(VARIABLES);
   });
 
@@ -265,6 +274,12 @@ describe('PreflightService (unit)', () => {
       );
     });
 
+    it('should not ask GitHub for a target that does not publish pull requests', async () => {
+      await subjectUnderTest.validateAll();
+
+      expect(gitHubClient.findRepository).not.toHaveBeenCalled();
+    });
+
     it('should not ask git or the stage values for a target without fixes', async () => {
       targetsService.findAll.mockResolvedValue([targetFixture(process.cwd())]);
       vi.mocked(runCommand).mockClear();
@@ -273,6 +288,55 @@ describe('PreflightService (unit)', () => {
 
       expect(runCommand).not.toHaveBeenCalled();
       expect(youTrackClient.findFieldValues).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('a target that publishes pull requests', () => {
+    beforeEach(async () => {
+      targetsService.findAll.mockResolvedValue([fixTarget({ pullRequest: {} })]);
+      youTrackClient.findTagIds.mockResolvedValue(new Set(['6-1', '6-2', '6-3', '6-4']));
+      youTrackClient.findFieldValues.mockResolvedValue(new Set(['Backlog', 'Develop', 'Review', 'Done']));
+      answerGit(true, false, 'git@github.com:acme/shop.git');
+      await moduleFixture.close();
+      await build({ ...VARIABLES, GITHUB_TOKEN: 'fake-github-token' });
+    });
+
+    it('should start when the token sees the repository of origin on GitHub', async () => {
+      expect(await subjectUnderTest.validateAll()).toHaveLength(1);
+      expect(gitHubClient.findRepository).toHaveBeenCalledWith({ owner: 'acme', repo: 'shop' });
+    });
+
+    it('should refuse a target without GITHUB_TOKEN, without asking GitHub', async () => {
+      await moduleFixture.close();
+      await build(VARIABLES);
+
+      await expect(subjectUnderTest.validateAll()).rejects.toThrow('shop: GITHUB_TOKEN is not set, which fix.pullRequest needs');
+      expect(gitHubClient.findRepository).not.toHaveBeenCalled();
+    });
+
+    it('should refuse an origin that is not on GitHub', async () => {
+      answerGit(true, false, 'git@gitlab.example:acme/shop.git');
+
+      await expect(subjectUnderTest.validateAll()).rejects.toThrow('shop: fix.pullRequest: origin is not a repository on github.com');
+    });
+
+    it('should refuse a repository the token cannot see', async () => {
+      gitHubClient.findRepository.mockRejectedValue(new Error('GitHub answered 404 to GET /repos/acme/shop'));
+
+      await expect(subjectUnderTest.validateAll()).rejects.toThrow('shop: fix.pullRequest: GitHub answered 404 to GET /repos/acme/shop');
+    });
+
+    it('should refuse a stage field without Done, which a merged pull request sets', async () => {
+      youTrackClient.findFieldValues.mockResolvedValue(new Set(['Backlog', 'Develop', 'Review']));
+
+      await expect(subjectUnderTest.validateAll()).rejects.toThrow('shop: the field Stage has no value Done, which a fix sets');
+    });
+
+    it('should not require Done of a target that does not publish', async () => {
+      targetsService.findAll.mockResolvedValue([fixTarget()]);
+      youTrackClient.findFieldValues.mockResolvedValue(new Set(['Backlog', 'Develop', 'Review']));
+
+      expect(await subjectUnderTest.validateAll()).toHaveLength(1);
     });
   });
 });

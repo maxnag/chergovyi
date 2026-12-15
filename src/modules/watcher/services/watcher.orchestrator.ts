@@ -24,6 +24,7 @@ import { YouTrackClient } from '../../tickets/services/you-track.client.js';
 import type { ITriageResult } from '../../triage/interfaces/triage-result.interface.js';
 import { TriageAgent } from '../../triage/services/triage.agent.js';
 import { FixScheduler } from './fix.scheduler.js';
+import { PullRequestWatcher } from './pull-request.watcher.js';
 
 /**
  * Nanoseconds in a millisecond
@@ -76,8 +77,8 @@ const RECOVERY_TITLES: Readonly<Record<string, string>> = {
 /**
  * The loop of the watcher: every `POLL_INTERVAL_MS` it reads the new error lines of each target from Loki and checks
  * its health, records what it found in the journal, has new incidents sorted once their grouping window has passed,
- * comments repeats on their tickets, and asks for the next fix, which runs apart from the passes. One pass runs at a
- * time
+ * comments repeats on their tickets, and asks for the next fix and the next poll of pull requests, which run apart
+ * from the passes. One pass runs at a time
  */
 @Injectable()
 export class WatcherOrchestrator implements OnApplicationBootstrap, OnApplicationShutdown {
@@ -149,6 +150,7 @@ export class WatcherOrchestrator implements OnApplicationBootstrap, OnApplicatio
    * @param {YouTrackClient} youTrackClient
    * @param {TelegramNotifier} telegramNotifier
    * @param {FixScheduler} fixScheduler
+   * @param {PullRequestWatcher} pullRequestWatcher
    * @param {WorktreeService} worktreeService
    * @param {ConfigService<IEnv, true>} configService
    */
@@ -164,6 +166,7 @@ export class WatcherOrchestrator implements OnApplicationBootstrap, OnApplicatio
     private readonly youTrackClient: YouTrackClient,
     private readonly telegramNotifier: TelegramNotifier,
     private readonly fixScheduler: FixScheduler,
+    private readonly pullRequestWatcher: PullRequestWatcher,
     private readonly worktreeService: WorktreeService,
     private readonly configService: ConfigService<IEnv, true>
   ) {}
@@ -233,6 +236,7 @@ export class WatcherOrchestrator implements OnApplicationBootstrap, OnApplicatio
     await this.processPending();
     await this.processRepeats();
     this.fixScheduler.startNext();
+    this.pullRequestWatcher.startNext();
   }
 
   /**

@@ -4,7 +4,8 @@ Chergovyi (Ukrainian «черговий», on duty) is an on-call agent for a pr
 project's logs in Loki and its health endpoint, groups the errors by fingerprint, has
 [Claude Code](https://claude.com/claude-code) sort each new one, opens a YouTrack ticket for a defect in the code, and
 tells you in Telegram. For a project that allows it, it also fixes a defect: a plan, a change in a worktree of its
-own, the checks of the project, and a commit on a local branch that waits for your review.
+own, the checks of the project, and a commit on a branch of its own — kept local for your review, or pushed as a pull
+request on GitHub that it follows until you merge it.
 
 What it decides for each new error:
 
@@ -25,7 +26,8 @@ Repeats of a known error add to its count and, at most once an hour, a comment o
 - Docker, for the Loki MCP server the agent uses
 - A YouTrack project with a string field `Fingerprint`, a stage field (`Stage` by default) and three tags: autofix,
   code bug, unknown. For fixes also the stage values `Develop` and `Review`, a needs-owner tag and a remote `origin`
-  of the project
+  of the project; for pull requests also the stage value `Done`, an `origin` on GitHub reached over SSH, and a
+  fine-grained GitHub token
 - A Telegram bot of its own (@BotFather)
 
 ## Setup
@@ -57,7 +59,7 @@ On a Mac, `pnpm watch:start` runs it as a launchd service (always with `NODE_ENV
 A `code_bug` with a ticket of a project with a `fix` block is fixed outside the loop of the watcher, one at a time:
 
 1. A new worktree in `CHERGOVYI_WORKTREES_DIR`, on a branch `fix/<ticket>-<words>` from the latest
-   `origin/<baseBranch>`; the branch tracks nothing and is never pushed.
+   `origin/<baseBranch>`; the branch tracks nothing.
 2. The `install` commands of the project prepare it: dependencies, then the builds its checks need. Then the
    `checks` run on the untouched worktree: when the base fails them, the fix fails before any run of the model.
 3. The plan: the agent reads the worktree and answers whether to fix, which files and which spec. The ticket gets the
@@ -65,8 +67,9 @@ A `code_bug` with a ticket of a project with a `fix` block is fixed outside the 
 4. The fix: the agent changes only the files the plan may change. A regression spec must fail without the change and
    pass with it; with `regressionTest: optional` a fix without a spec is taken when no spec of `testPaths` fits.
 5. The `checks` of the project; a failed one goes to the next attempt with its output, up to `FIX_MAX_ATTEMPTS`.
-6. A commit with the hooks of the project; the ticket gets the branch and the commit and loses the needs-owner tag,
-   you get a message.
+6. A commit with the hooks of the project; the ticket gets the branch and the commit and loses the needs-owner tag.
+   Without `pullRequest` the commit stays local and you get a message.
+7. With `pullRequest`, the pull request (see below).
 
 A fix that cannot pass — files of the owner, dependencies, configuration, failed checks, a refused commit — stops,
 sets the stage `Review` and the needs-owner tag. A defect whose file differs from `origin` (an edit not committed or
@@ -75,6 +78,10 @@ not pushed) gets no ticket and no fix. Worktrees and branches stay until you rem
 A fix runs again, up to `FIX_MAX_RUNS_PER_INCIDENT` runs per error, on a new branch: at once after the watcher stopped
 in the middle of it, and after `already_fixed` or `failed` once the error is seen again. A fix that waits for you or is
 committed never runs again by itself.
+
+The author and the committer of a commit of a fix are `FIX_COMMIT_NAME <FIX_COMMIT_EMAIL>`, without a signature, so
+`git log` shows the fixes of the watcher apart from yours; without `FIX_COMMIT_EMAIL` git takes the author of the
+machine. The model is a `Co-Authored-By` trailer.
 
 ```json
 "fix": {
@@ -86,14 +93,39 @@ committed never runs again by itself.
   "testPaths": ["**/*.spec.ts"],
   "regressionTest": "required",
   "testCommand": ["pnpm", "vitest", "run", "{files}"],
-  "conventionFiles": []
+  "conventionFiles": [],
+  "pullRequest": { "draft": false }
 }
 ```
 
 Every command is a program and its arguments, without a shell, run by the watcher, never by the model. The project's
 `CLAUDE.md`, `.claude/rules/*.md` and the `conventionFiles` go into the prompts of the plan and the fix; the watcher
-does not start when a convention file cannot be read. At most
-`FIX_RUNS_PER_DAY` fixes a day and `FIX_MAX_OPEN` branches of fixes not merged yet per project.
+does not start when a convention file cannot be read. At most `FIX_RUNS_PER_DAY` fixes a day and `FIX_MAX_OPEN` open
+fixes per project, counted in the journal: committed, or in an open pull request. Local branches you keep do not
+count.
+
+### Pull requests
+
+`pullRequest` inside `fix` pushes every committed fix and opens its pull request, a fix committed before it was set
+too. `GITHUB_TOKEN` in `.env` is a fine-grained token for the repository of the project with Pull requests read and
+write and Metadata read; it opens and reads pull requests and is never given to git.
+
+1. The lines the fix adds to `origin/<baseBranch>` are checked for what masking would hide: an e-mail address, a
+   phone, a token, a query string, credentials in an address. A finding sends the fix to you, naming the file and the
+   line; nothing is pushed.
+2. `git push origin fix/<…>:fix/<…>` over the SSH agent of the machine, with the `pre-push` hooks of the project,
+   never `--force`.
+3. The pull request: the subject of the commit as its title; the summary of the model made inert, the files, a link to
+   the ticket and the model as its description. Not a draft unless `draft` is set: CI of a project often skips drafts.
+4. The ticket gets the pull request and the stage `Review`; you get a message.
+
+A failed push or request is tried again every `PULL_REQUEST_POLL_MS`; the third failure sends the fix to you. The same
+poll reads the open pull requests: merged — the ticket goes to `Done`; closed without a merge — the fix ended, you
+decide. A merged fix is not deployed: you deploy it.
+
+The code of the model runs in the CI of the project once the pull request opens, so a project with `pullRequest`
+keeps its CI on pull requests without secrets. Turn on «Automatically delete head branches» in the repository to keep
+GitHub clean; the watcher deletes nothing, on GitHub or in git.
 
 ## Safety
 
@@ -102,16 +134,16 @@ keeps it from acting on one:
 
 - Sorting and the plan only read: the code of the project, its git history and, for sorting, Loki. Only the fix
   writes, and only files of its worktree that the settings of the project allow. Every agent answers by a JSON
-  Schema; the watcher checks the answer and makes the ticket, the message and the commit itself. No agent has a tool
-  of YouTrack, the web, Context7 or any other system: the documentation of libraries for a fix is fetched by the
-  watcher, for dependencies of the project only.
+  Schema; the watcher checks the answer and makes the ticket, the message, the commit and the pull request itself. No
+  agent has `git push`, nor a tool of YouTrack, GitHub, the web, Context7 or any other system: the documentation of
+  libraries for a fix is fetched by the watcher, for dependencies of the project only.
 - Three walls: the list of tools the watcher passes, the permissions of the agent's own Claude Code profile
   (`agent-home/`), and a hook that refuses writes outside the paths of the task (never `.git`, `.claude`, `.github` or
   secrets), reads outside the repository of the project, files of secrets, shell commands other than
   `git log`/`show`/`blame`, and MCP tools it was not granted. A fourth for fixes: the watcher checks the changed files
   before the checks of the project run and again before the commit.
-- The commands of the project (install, checks, tests) get only the variables of the machine, never a token of the
-  watcher.
+- The commands of the project (install, checks, tests) and git get only the variables of the machine, never a token
+  of the watcher; the push goes over the SSH agent, the GitHub token stays in the client of the watcher.
 - The agent gets one way to sign in (a subscription before an API key) and no other secret of the watcher.
 - Log texts are masked (e-mail addresses, query strings, tokens, phone numbers) before they reach the agent, a ticket
   or a message; text the agent wrote is also made inert: no images, no HTML, no working links.

@@ -41,6 +41,7 @@ describe('WorktreeService (unit)', () => {
   let subjectUnderTest: WorktreeService;
   let worktreesDir: string;
   let takenBranches: Set<string>;
+  let configService: ReturnType<typeof createMock<ConfigService>>;
   const target = targetFixture('/srv/shop', {
     youTrack: { project: 'SHOP', tags: { autofix: '6-1', codeBug: '6-2', unknown: '6-3', needsOwner: '6-4' } },
     fix: {
@@ -75,10 +76,14 @@ describe('WorktreeService (unit)', () => {
     vi.mocked(runCommand).mockReset();
     vi.mocked(runCommand).mockImplementation(repository);
 
-    const configService = createMock<ConfigService>();
-
+    configService = createMock<ConfigService>();
     configService.get.mockImplementation(
-      configByKey({ COMMAND_TIMEOUT_MS: 1000, FIX_CHECK_TIMEOUT_MS: 5000, CHERGOVYI_WORKTREES_DIR: worktreesDir })
+      configByKey({
+        COMMAND_TIMEOUT_MS: 1000,
+        FIX_CHECK_TIMEOUT_MS: 5000,
+        CHERGOVYI_WORKTREES_DIR: worktreesDir,
+        FIX_COMMIT_NAME: 'Chergovyi'
+      })
     );
     moduleFixture = await Test.createTestingModule({
       providers: [WorktreeService, { provide: ConfigService, useValue: configService }]
@@ -178,12 +183,137 @@ describe('WorktreeService (unit)', () => {
     });
   });
 
-  describe('countOpenBranches', () => {
-    it('should count only the branches of fixes not merged into the base', async () => {
-      vi.mocked(runCommand).mockResolvedValue(git(0, 'fix/shop-12-a\nfix/shop-13-b\n'));
+  describe('commit by the watcher', () => {
+    beforeEach(() => {
+      configService.get.mockImplementation(
+        configByKey({
+          COMMAND_TIMEOUT_MS: 1000,
+          FIX_CHECK_TIMEOUT_MS: 5000,
+          FIX_COMMIT_NAME: 'Chergovyi',
+          FIX_COMMIT_EMAIL: 'oncall@example.org'
+        })
+      );
+    });
 
-      expect(await subjectUnderTest.countOpenBranches(target)).toBe(2);
-      expect(commands()).toEqual(['for-each-ref --format=%(refname:short) --no-merged=origin/main refs/heads/fix/']);
+    it('should make the watcher the author and the committer, without a signature, by options of the command', async () => {
+      await subjectUnderTest.commit('/w', ['src/a.ts'], ['fix: a']);
+
+      expect(commands()[1]).toBe('-c user.name=Chergovyi -c user.email=oncall@example.org -c commit.gpgsign=false commit -m fix: a');
+    });
+
+    it('should change no variable the hooks of the target see', async () => {
+      await subjectUnderTest.commit('/w', ['src/a.ts'], ['fix: a']);
+
+      const env = vi.mocked(runCommand).mock.calls[1]?.[0].env ?? {};
+
+      expect(Object.keys(env).filter(name => name.startsWith('GIT_AUTHOR') || name.startsWith('GIT_COMMITTER'))).toEqual([]);
+    });
+
+    it('should name the commit, not an option, when a hook refuses it', async () => {
+      vi.mocked(runCommand).mockImplementation(async request => Promise.resolve(request.argv.includes('commit') ? git(1) : git(0)));
+
+      await expect(subjectUnderTest.commit('/w', ['src/a.ts'], ['fix: a'])).rejects.toThrow('git commit ended with code 1');
+    });
+
+    it('should leave the machine its own author without FIX_COMMIT_EMAIL', async () => {
+      configService.get.mockImplementation(
+        configByKey({ COMMAND_TIMEOUT_MS: 1000, FIX_CHECK_TIMEOUT_MS: 5000, FIX_COMMIT_NAME: 'Chergovyi' })
+      );
+
+      await subjectUnderTest.commit('/w', ['src/a.ts'], ['fix: a']);
+
+      expect(commands()[1]).toBe('commit -m fix: a');
+    });
+  });
+
+  describe('hasBranch', () => {
+    it('should tell whether the repository has a local branch', async () => {
+      takenBranches.add('fix/shop-12-a');
+
+      expect(await subjectUnderTest.hasBranch(target, 'fix/shop-12-a')).toBe(true);
+      expect(await subjectUnderTest.hasBranch(target, 'fix/shop-13-b')).toBe(false);
+      expect(commands()[0]).toBe('rev-parse --verify --quiet refs/heads/fix/shop-12-a');
+    });
+  });
+
+  describe('findOrigin', () => {
+    it('should give the address of origin without the line break', async () => {
+      vi.mocked(runCommand).mockResolvedValue(git(0, 'git@github.com:acme/shop.git\n'));
+
+      expect(await subjectUnderTest.findOrigin(target)).toBe('git@github.com:acme/shop.git');
+      expect(commands()).toEqual(['remote get-url origin']);
+    });
+
+    it('should fail when the repository has no origin', async () => {
+      vi.mocked(runCommand).mockResolvedValue(git(2));
+
+      await expect(subjectUnderTest.findOrigin(target)).rejects.toThrow('git remote ended with code 2');
+    });
+  });
+
+  describe('findSubject', () => {
+    it('should give the subject of the last commit of the branch', async () => {
+      vi.mocked(runCommand).mockResolvedValue(git(0, 'fix(order): keep the total\n'));
+
+      expect(await subjectUnderTest.findSubject(target, 'fix/shop-12-a')).toBe('fix(order): keep the total');
+      expect(commands()).toEqual(['log -1 --format=%s refs/heads/fix/shop-12-a']);
+    });
+  });
+
+  describe('diffAgainstBase', () => {
+    it('should fetch the base over the SSH agent, then give the diff without context and the changed files', async () => {
+      vi.stubEnv('SSH_AUTH_SOCK', '/home/owner/.ssh/agent.sock');
+      vi.mocked(runCommand).mockImplementation(async request => {
+        const args = request.argv.slice(1);
+
+        if (args.includes('--name-only')) {
+          return Promise.resolve(git(0, 'src/a.ts\0src/a b.ts\0'));
+        }
+
+        return Promise.resolve(args[0] === 'diff' ? git(0, '+added\n') : git(0));
+      });
+
+      expect(await subjectUnderTest.diffAgainstBase(target, 'fix/shop-12-a')).toEqual({
+        diff: '+added\n',
+        files: ['src/a.ts', 'src/a b.ts']
+      });
+      expect(commands()).toEqual([
+        'fetch origin main',
+        'diff --unified=0 --no-color --no-ext-diff --no-textconv origin/main...refs/heads/fix/shop-12-a',
+        'diff --name-only -z origin/main...refs/heads/fix/shop-12-a'
+      ]);
+      expect(vi.mocked(runCommand).mock.calls[0]?.[0].env?.SSH_AUTH_SOCK).toBe('/home/owner/.ssh/agent.sock');
+      expect(vi.mocked(runCommand).mock.calls[1]?.[0].env).not.toHaveProperty('SSH_AUTH_SOCK');
+    });
+  });
+
+  describe('push', () => {
+    it('should push the branch to the same name with an explicit refspec, the hooks on and the SSH agent', async () => {
+      vi.stubEnv('SSH_AUTH_SOCK', '/home/owner/.ssh/agent.sock');
+      vi.stubEnv('GITHUB_TOKEN', 'fake-github');
+
+      await subjectUnderTest.push(target, 'fix/shop-12-a');
+
+      const request = vi.mocked(runCommand).mock.calls[0]?.[0];
+
+      expect(commands()).toEqual(['push origin refs/heads/fix/shop-12-a:refs/heads/fix/shop-12-a']);
+      expect(request?.timeoutMs).toBe(5000);
+      expect(request?.env?.SSH_AUTH_SOCK).toBe('/home/owner/.ssh/agent.sock');
+      expect(request?.env?.GIT_TERMINAL_PROMPT).toBe('0');
+      expect(request?.env).not.toHaveProperty('GITHUB_TOKEN');
+    });
+
+    it('should refuse a branch that is not of a fix or has unusual characters, without running git', async () => {
+      await expect(subjectUnderTest.push(target, 'main')).rejects.toThrow('main is not a branch of a fix');
+      await expect(subjectUnderTest.push(target, 'fix/a b')).rejects.toThrow('fix/a b is not a branch of a fix');
+      await expect(subjectUnderTest.push(target, 'fix/a:main')).rejects.toThrow('fix/a:main is not a branch of a fix');
+      expect(runCommand).not.toHaveBeenCalled();
+    });
+
+    it('should fail when a hook or the remote refuses the push', async () => {
+      vi.mocked(runCommand).mockResolvedValue(git(1));
+
+      await expect(subjectUnderTest.push(target, 'fix/shop-12-a')).rejects.toThrow('git push ended with code 1: fatal: refused');
     });
   });
 
