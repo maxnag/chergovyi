@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.1](https://github.com/maxnag/chergovyi/compare/v0.7.0...v0.7.1) (2026-12-15)
+
+
+### Bug Fixes
+
+* **deploy:** let version bumps through the release gate and retry held fixes ([#21](https://github.com/maxnag/chergovyi/issues/21)) ([d337159](https://github.com/maxnag/chergovyi/commit/d337159a0d831f93628b32e5b188793121a69788))
+
 ## [0.7.0](https://github.com/maxnag/chergovyi/compare/v0.6.0...v0.7.0) (2026-12-15)
 
 
