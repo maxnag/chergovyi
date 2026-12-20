@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.8.0](https://github.com/maxnag/chergovyi/compare/v0.7.1...v0.8.0) (2026-12-20)
+
+
+### Features
+
+* **health:** tell which part of a target is down ([#23](https://github.com/maxnag/chergovyi/issues/23)) ([4410be3](https://github.com/maxnag/chergovyi/commit/4410be30da6c7b451bdf74bca6b43f9e87732014))
+
 ## [0.7.1](https://github.com/maxnag/chergovyi/compare/v0.7.0...v0.7.1) (2026-12-15)
 
 
