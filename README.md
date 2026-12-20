@@ -57,6 +57,28 @@ each incident.
 On a Mac, `pnpm watch:start` runs it as a launchd service (always with `NODE_ENV=production`, logs in
 `~/Library/Logs/chergovyi/`); `pnpm watch:stop` stops it.
 
+## What counts as down
+
+Every `POLL_INTERVAL_MS` the watcher checks each project. After `HEALTH_FAILURES_TO_ALERT` failed checks in a row it
+names what is down (`Down: redis`), repeats it at most once per `REPEAT_NOTICE_MS`, and tells when it is `Up again`. No
+ticket, no LLM. The parts of a project come from three places, all optional:
+
+- **`compose`**: every service of the Docker Compose project in the folder of the repository, a service added later
+  too. A service is down without a running container or with an unhealthy one. `exclude` leaves out the services that
+  end by themselves, such as migrations. When Docker does not answer, the message names only `docker compose`.
+- **`parts`**: anything else a command can tell about. The part is up while the command ends with code 0 and its output
+  matches `pattern`.
+- **`checks`** in the JSON answer of the health endpoint: `{ "checks": { "redis": "down" } }`; any state but `up` is
+  down. Name only what you run yourself.
+
+```json
+"compose": { "exclude": ["migrations"] },
+"parts": [{ "name": "web", "command": ["my-app", "status"], "pattern": "^web: running" }]
+```
+
+A health endpoint that does not answer, or fails without naming a part, is `The target is down`. Loki has a message of
+its own, so it can go into `exclude`. Nobody tells you when the watcher itself or its machine is off.
+
 ## Fixes
 
 A `code_bug` with a ticket of a project with a `fix` block is fixed outside the loop of the watcher, one at a time:

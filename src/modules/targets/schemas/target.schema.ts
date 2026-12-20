@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { addressSchema } from './address.schema.js';
 import { deploySettingsSchema } from './deploy-settings.schema.js';
 import { fixSettingsSchema } from './fix-settings.schema.js';
+import { partSchema } from './part.schema.js';
 
 /**
  * Name of a target: it opens every message and names its state; kebab-case
@@ -31,6 +32,19 @@ export const targetSchema = z
         path: z.string().startsWith('/').default('/health')
       })
       .strict(),
+    /**
+     * Watch every service of the Docker Compose project in the repository of the target, a service added later too.
+     * `exclude` names the ones that end by themselves (migrations) or are checked another way
+     */
+    compose: z
+      .object({ exclude: z.array(z.string().min(1)).default([]) })
+      .strict()
+      .optional(),
+    /** Parts checked by a command, besides the services of `compose` and the `checks` of the health endpoint */
+    parts: z
+      .array(partSchema)
+      .refine(parts => new Set(parts.map(part => part.name)).size === parts.length, 'names of parts repeat')
+      .default([]),
     logFiles: z.array(z.string().min(1)).default([]),
     youTrack: z
       .object({

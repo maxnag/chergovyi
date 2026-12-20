@@ -17,6 +17,16 @@
         },
         "path": "/health"
       },
+      "compose": {
+        "exclude": ["migrations"]
+      },
+      "parts": [
+        {
+          "name": "worker",
+          "command": ["launchctl", "list"],
+          "pattern": "^\\d+\\s+\\S+\\s+com\\.example\\.worker$"
+        }
+      ],
       "logFiles": ["~/Library/Logs/my-app/api.log"],
       "youTrack": {
         "project": "APP",
