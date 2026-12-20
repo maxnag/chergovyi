@@ -1,7 +1,7 @@
 # CLAUDE.md
 
 Chergovyi (Ukrainian «черговий», on duty) is an on-call agent. A watcher (NestJS, no HTTP server) reads the error
-lines of the projects it looks after from their Loki, checks their health, groups errors by fingerprint into a
+lines of the projects it looks after from their Loki, checks their health and their parts, groups errors by fingerprint into a
 journal, and has Claude Code sort each new incident headless. The agent answers by a JSON Schema; the watcher checks
 the answer, opens a YouTrack ticket for a defect or an unclear case, and tells the owner through its own Telegram bot.
 For a target with a `fix` block, a `code_bug` with a ticket is then fixed in a worktree of its own: a plan, a change,
@@ -34,7 +34,7 @@ src/main.ts                    application context, pino, shutdown hooks
 src/config/                    Zod schema of the environment
 src/modules/targets/           targets file; addresses from a URL or a command of the target
 src/modules/loki/              query_range client and the cursor with its overlap
-src/modules/health/            health check and the tail of the log files
+src/modules/health/            health check, the parts of a target (Docker Compose, its commands), tail of the log files
 src/modules/incidents/         fingerprint, masking, the journal state/incidents.json, the return of a verified fix
 src/modules/limits/            pause file state/PAUSE, sorting runs per hour, fixes per day
 src/modules/agent/             contract of a task and a runner; the runner of each task by its setting

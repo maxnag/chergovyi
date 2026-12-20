@@ -7,7 +7,9 @@ import { DeployTicketsService } from '../../deploy/services/deploy-tickets.servi
 import { DeployScheduler } from '../../deploy/services/deploy.scheduler.js';
 import { WorktreeService } from '../../fix/services/worktree.service.js';
 import { tailLogFiles } from '../../health/helpers/log-tail.helper.js';
+import type { IPartState } from '../../health/interfaces/part-state.interface.js';
 import { HealthChecker } from '../../health/services/health.checker.js';
+import { PartChecker } from '../../health/services/part.checker.js';
 import { IncidentKindEnum } from '../../incidents/enums/incident-kind.enum.js';
 import { VerdictEnum } from '../../incidents/enums/verdict.enum.js';
 import { sanitize } from '../../incidents/helpers/sanitize.helper.js';
@@ -121,6 +123,13 @@ export class WatcherOrchestrator implements OnApplicationBootstrap, OnApplicatio
   private readonly healthFailures = new Map<string, number>();
 
   /**
+   * Failed checks in a row of each part, by target and part
+   *
+   * @var {Map<string, number>}
+   */
+  private readonly partFailures = new Map<string, number>();
+
+  /**
    * Last found address of Loki, by target: the agent gets it for its Loki server
    *
    * @var {Map<string, string>}
@@ -147,6 +156,7 @@ export class WatcherOrchestrator implements OnApplicationBootstrap, OnApplicatio
    * @param {LokiClient} lokiClient
    * @param {LokiCursorStore} lokiCursorStore
    * @param {HealthChecker} healthChecker
+   * @param {PartChecker} partChecker
    * @param {IncidentsStore} incidentsStore
    * @param {LimitsService} limitsService
    * @param {TriageAgent} triageAgent
@@ -165,6 +175,7 @@ export class WatcherOrchestrator implements OnApplicationBootstrap, OnApplicatio
     private readonly lokiClient: LokiClient,
     private readonly lokiCursorStore: LokiCursorStore,
     private readonly healthChecker: HealthChecker,
+    private readonly partChecker: PartChecker,
     private readonly incidentsStore: IncidentsStore,
     private readonly limitsService: LimitsService,
     private readonly triageAgent: TriageAgent,
@@ -313,8 +324,9 @@ export class WatcherOrchestrator implements OnApplicationBootstrap, OnApplicatio
   }
 
   /**
-   * One health check; several failures in a row make the target down. A restart by a deployment or a rollback is
-   * expected downtime: the deployment checks its health
+   * One check of the health and of every part; several failures in a row make the target or the part down. A failed
+   * health that names the part to blame is a problem of that part, not of the target. A restart by a deployment or a
+   * rollback is expected downtime: the deployment checks its health
    *
    * @param {ITarget} target
    *
@@ -323,13 +335,17 @@ export class WatcherOrchestrator implements OnApplicationBootstrap, OnApplicatio
   private async checkHealth(target: ITarget): Promise<void> {
     if (target.deploy && (await this.deployScheduler.isRestarting(target.name))) {
       this.healthFailures.set(target.name, 0);
+      this.forgetPartFailures(target);
 
       return;
     }
 
-    const result = await this.healthChecker.check(target);
+    const [result, ownParts] = await Promise.all([this.healthChecker.check(target), this.partChecker.check(target)]);
+    const namedParts = result.parts ?? [];
 
-    if (result.ok) {
+    await this.checkParts(target, [...namedParts, ...ownParts]);
+
+    if (result.ok || namedParts.some(part => !part.up)) {
       this.healthFailures.set(target.name, 0);
       await this.resolveProblem(target, IncidentKindEnum.TARGET_DOWN);
 
@@ -350,6 +366,132 @@ export class WatcherOrchestrator implements OnApplicationBootstrap, OnApplicatio
         tail ? `${result.problem}\n\n${tail}` : (result.problem ?? 'health check failed')
       );
     }
+  }
+
+  /**
+   * Count the failures of each part, report the parts that are down and close the ones that work again. A part named
+   * twice works only when both say so
+   *
+   * @param {ITarget} target
+   * @param {readonly IPartState[]} parts
+   *
+   * @returns {Promise<void>}
+   */
+  private async checkParts(target: ITarget, parts: readonly IPartState[]): Promise<void> {
+    const states = new Map<string, boolean>();
+
+    for (const { name, up } of parts) {
+      states.set(name, up && (states.get(name) ?? true));
+    }
+
+    const down: string[] = [];
+    const working: string[] = [];
+
+    for (const [name, isUp] of states) {
+      const key = this.partKey(target, name);
+      const failures = isUp ? 0 : (this.partFailures.get(key) ?? 0) + 1;
+
+      this.partFailures.set(key, failures);
+
+      if (isUp) {
+        working.push(name);
+      } else if (failures >= this.configService.get('HEALTH_FAILURES_TO_ALERT', { infer: true })) {
+        down.push(name);
+      }
+    }
+
+    await this.reportParts(target, down);
+    await this.resolveParts(target, working);
+  }
+
+  /**
+   * Record the parts that are down, one incident each, and tell the owner in one message about those that are new,
+   * back, or not told for a while. They are not sorted: a part that does not run is no defect of the code
+   *
+   * @param {ITarget} target
+   * @param {readonly string[]} names
+   *
+   * @returns {Promise<void>}
+   */
+  private async reportParts(target: ITarget, names: readonly string[]): Promise<void> {
+    const nowMs = Date.now();
+    const noticed: string[] = [];
+
+    for (const name of names) {
+      const { incident, isNew, reopened } = await this.incidentsStore.create({
+        targetName: target.name,
+        kind: IncidentKindEnum.PART_DOWN,
+        service: name,
+        message: `${name} does not work`,
+        seenAt: new Date(nowMs)
+      });
+
+      if (isNew || reopened || this.isDue(incident.noticedAt, nowMs)) {
+        noticed.push(name);
+        await this.incidentsStore.update(incident.fingerprint, {
+          verdict: VerdictEnum.EXTERNAL,
+          reason: 'A part of the target does not work; not sorted',
+          noticedAt: new Date(nowMs).toISOString()
+        });
+      }
+    }
+
+    if (noticed.length > 0) {
+      await this.telegramNotifier.send(target.name, `Down: ${sanitize(noticed.join(', '))}`);
+    }
+  }
+
+  /**
+   * Close the open incidents of the parts that work and tell the owner in one message
+   *
+   * @param {ITarget} target
+   * @param {readonly string[]} names
+   *
+   * @returns {Promise<void>}
+   */
+  private async resolveParts(target: ITarget, names: readonly string[]): Promise<void> {
+    const open = (await this.incidentsStore.findAll()).filter(
+      incident =>
+        incident.targetName === target.name &&
+        incident.kind === IncidentKindEnum.PART_DOWN &&
+        !incident.resolvedAt &&
+        names.includes(incident.service)
+    );
+
+    for (const incident of open) {
+      await this.incidentsStore.update(incident.fingerprint, { resolvedAt: new Date().toISOString() });
+    }
+
+    if (open.length > 0) {
+      await this.telegramNotifier.send(target.name, `Up again: ${sanitize(open.map(incident => incident.service).join(', '))}`);
+    }
+  }
+
+  /**
+   * Start counting the failures of the parts of a target anew
+   *
+   * @param {ITarget} target
+   *
+   * @returns {void}
+   */
+  private forgetPartFailures(target: ITarget): void {
+    for (const key of this.partFailures.keys()) {
+      if (key.startsWith(this.partKey(target, ''))) {
+        this.partFailures.delete(key);
+      }
+    }
+  }
+
+  /**
+   * Key of a part in the counts of failures
+   *
+   * @param {ITarget} target
+   * @param {string} name
+   *
+   * @returns {string}
+   */
+  private partKey(target: ITarget, name: string): string {
+    return `${target.name}/${name}`;
   }
 
   /**

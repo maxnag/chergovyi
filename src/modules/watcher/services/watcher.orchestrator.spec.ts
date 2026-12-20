@@ -15,6 +15,7 @@ import { DeployTicketsService } from '../../deploy/services/deploy-tickets.servi
 import { DeployScheduler } from '../../deploy/services/deploy.scheduler.js';
 import { WorktreeService } from '../../fix/services/worktree.service.js';
 import { HealthChecker } from '../../health/services/health.checker.js';
+import { PartChecker } from '../../health/services/part.checker.js';
 import { VerdictEnum } from '../../incidents/enums/verdict.enum.js';
 import { IncidentsStore } from '../../incidents/services/incidents.store.js';
 import { LimitsService } from '../../limits/services/limits.service.js';
@@ -58,6 +59,7 @@ describe('WatcherOrchestrator (unit)', () => {
   let stateDir: string;
   let lokiClient: DeepMocked<LokiClient>;
   let healthChecker: DeepMocked<HealthChecker>;
+  let partChecker: DeepMocked<PartChecker>;
   let triageAgent: DeepMocked<TriageAgent>;
   let youTrackClient: DeepMocked<YouTrackClient>;
   let telegramNotifier: DeepMocked<TelegramNotifier>;
@@ -108,6 +110,8 @@ describe('WatcherOrchestrator (unit)', () => {
     lokiClient.findAll.mockResolvedValue([]);
     healthChecker = createMock<HealthChecker>();
     healthChecker.check.mockResolvedValue({ ok: true });
+    partChecker = createMock<PartChecker>();
+    partChecker.check.mockResolvedValue([]);
     triageAgent = createMock<TriageAgent>();
     triageAgent.processIncident.mockResolvedValue(triageResultFixture());
     youTrackClient = createMock<YouTrackClient>();
@@ -146,6 +150,7 @@ describe('WatcherOrchestrator (unit)', () => {
         { provide: LokiClient, useValue: lokiClient },
         { provide: LokiCursorStore, useValue: lokiCursorStore },
         { provide: HealthChecker, useValue: healthChecker },
+        { provide: PartChecker, useValue: partChecker },
         { provide: TriageAgent, useValue: triageAgent },
         { provide: YouTrackClient, useValue: youTrackClient },
         { provide: TelegramNotifier, useValue: telegramNotifier },
@@ -377,6 +382,69 @@ describe('WatcherOrchestrator (unit)', () => {
       expect((await incidentsStore.findAll())[0]).toMatchObject({ kind: 'target_down' });
       expect(messages()[0]).toBe('The target is down: /health answered 503');
       expect(triageAgent.processIncident).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('parts of the target', () => {
+    const down = (...names: string[]): { name: string; up: boolean }[] =>
+      ['db', 'cache', 'web'].map(name => ({ name, up: !names.includes(name) }));
+
+    it('should name the parts that went down in one message, without the agent, and tell when they are up again', async () => {
+      partChecker.check.mockResolvedValue(down('cache', 'web'));
+      await runPass();
+
+      expect(messages()).toEqual([]);
+
+      await runPass();
+      await runPass();
+
+      expect(messages()).toEqual(['Down: cache, web']);
+      expect((await incidentsStore.findAll())[0]).toMatchObject({ kind: 'part_down', service: 'cache', verdict: 'external' });
+      expect(triageAgent.processIncident).not.toHaveBeenCalled();
+
+      partChecker.check.mockResolvedValue(down());
+      await runPass();
+
+      expect(messages().at(-1)).toBe('Up again: cache, web');
+    });
+
+    it('should tell about a second part while the first one is still down', async () => {
+      partChecker.check.mockResolvedValue(down('cache'));
+      await runPass();
+      await runPass();
+      partChecker.check.mockResolvedValue(down('cache', 'db'));
+      await runPass();
+      await runPass();
+
+      expect(messages()).toEqual(['Down: cache', 'Down: db']);
+    });
+
+    it('should blame the part a failed health names, not the target', async () => {
+      healthChecker.check.mockResolvedValue({ ok: false, problem: '/health answered 503', parts: down('db') });
+      await runPass();
+      await runPass();
+
+      expect(messages()).toEqual(['Down: db']);
+    });
+
+    it('should call a part down when one of two checks of it says so', async () => {
+      healthChecker.check.mockResolvedValue({ ok: true, parts: down() });
+      partChecker.check.mockResolvedValue(down('db'));
+      await runPass();
+      await runPass();
+
+      expect(messages()).toEqual(['Down: db']);
+    });
+
+    it('should count failures anew after a restart by a deployment', async () => {
+      targets = [deployTargetFixture()];
+      partChecker.check.mockResolvedValue(down('web'));
+      await runPass();
+      deployScheduler.isRestarting.mockResolvedValueOnce(true);
+      await runPass();
+      await runPass();
+
+      expect(messages()).toEqual([]);
     });
   });
 

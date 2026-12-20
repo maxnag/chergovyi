@@ -59,6 +59,19 @@ describe('targetSchema', () => {
     expect(() => targetSchema.parse({ ...TARGET, fix: FIX, pullRequest: {} })).toThrow('Unrecognized key');
   });
 
+  it('should watch no parts by default, and every service of compose once it is set', () => {
+    expect(targetSchema.parse(TARGET)).toMatchObject({ parts: [] });
+    expect(targetSchema.parse(TARGET).compose).toBeUndefined();
+    expect(targetSchema.parse({ ...TARGET, compose: {} }).compose).toEqual({ exclude: [] });
+  });
+
+  it('should refuse parts with one name and a pattern that is not a regular expression', () => {
+    const part = { name: 'web', command: ['tool'], pattern: '^web' };
+
+    expect(() => targetSchema.parse({ ...TARGET, parts: [part, part] })).toThrow('names of parts repeat');
+    expect(() => targetSchema.parse({ ...TARGET, parts: [{ ...part, pattern: '(' }] })).toThrow('not a regular expression');
+  });
+
   it('should take a target without a fix, as before', () => {
     expect(
       targetSchema.parse({ ...TARGET, youTrack: { project: 'SHOP', tags: { autofix: '6-1', codeBug: '6-2', unknown: '6-3' } } }).fix

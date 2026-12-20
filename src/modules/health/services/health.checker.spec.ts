@@ -64,6 +64,20 @@ describe('HealthChecker (unit)', () => {
     expect(discoverService.forget).toHaveBeenCalledWith(target.health.address, '/srv/shop');
   });
 
+  it('should name the parts of the answer, whatever its status', async () => {
+    const checks = { db: 'up', cache: 'down' };
+    const parts = [
+      { name: 'db', up: true },
+      { name: 'cache', up: false }
+    ];
+
+    fetchMock.mockResolvedValueOnce(Response.json({ checks }, { status: 503 }));
+    fetchMock.mockResolvedValueOnce(Response.json({ checks }));
+
+    expect(await subjectUnderTest.check(target)).toEqual({ ok: false, problem: '/health answered 503', parts });
+    expect(await subjectUnderTest.check(target)).toEqual({ ok: true, parts });
+  });
+
   it('should fail and forget the address when nothing answers', async () => {
     fetchMock.mockRejectedValue(new Error('connect ECONNREFUSED'));
 
