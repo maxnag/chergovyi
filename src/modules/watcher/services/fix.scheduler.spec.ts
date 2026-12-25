@@ -12,6 +12,7 @@ import type { IIncident } from '../../incidents/schemas/incident.schema.js';
 import { IncidentsStore } from '../../incidents/services/incidents.store.js';
 import { LimitsService } from '../../limits/services/limits.service.js';
 import { TargetsService } from '../../targets/services/targets.service.js';
+import { AgentReadinessService } from './agent-readiness.service.js';
 import { FixScheduler } from './fix.scheduler.js';
 
 /**
@@ -42,6 +43,7 @@ describe('FixScheduler (unit)', () => {
   let fixPipeline: DeepMocked<FixPipeline>;
   let incidentsStore: DeepMocked<IncidentsStore>;
   let limitsService: DeepMocked<LimitsService>;
+  let agentReadinessService: DeepMocked<AgentReadinessService>;
 
   /**
    * Start the next fix and wait for it, as a shutdown would
@@ -61,6 +63,8 @@ describe('FixScheduler (unit)', () => {
     limitsService = createMock<LimitsService>();
     limitsService.isPaused.mockResolvedValue(false);
     limitsService.acquireRun.mockResolvedValue(true);
+    agentReadinessService = createMock<AgentReadinessService>();
+    agentReadinessService.isReady.mockResolvedValue(true);
 
     const configService = createMock<ConfigService>();
 
@@ -72,6 +76,7 @@ describe('FixScheduler (unit)', () => {
         { provide: IncidentsStore, useValue: incidentsStore },
         { provide: LimitsService, useValue: limitsService },
         { provide: TargetsService, useValue: createMock<TargetsService>({ findAll: async () => Promise.resolve(TARGETS) }) },
+        { provide: AgentReadinessService, useValue: agentReadinessService },
         { provide: ConfigService, useValue: configService }
       ]
     }).compile();
@@ -227,6 +232,24 @@ describe('FixScheduler (unit)', () => {
     await startAndWait();
 
     expect(fixPipeline.processIncident).not.toHaveBeenCalled();
+  });
+
+  it.each(['plan', 'fix'])('should start nothing and take no run of the day while the agent cannot run the task %s', async broken => {
+    agentReadinessService.isReady.mockImplementation(async task => Promise.resolve((task as string) !== broken));
+
+    await startAndWait();
+
+    expect(agentReadinessService.isReady).toHaveBeenCalledWith(broken, 'shop');
+    expect(limitsService.acquireRun).not.toHaveBeenCalled();
+    expect(fixPipeline.processIncident).not.toHaveBeenCalled();
+  });
+
+  it('should not ask about the agent when there is nothing to fix', async () => {
+    incidentsStore.findAll.mockResolvedValue([]);
+
+    await startAndWait();
+
+    expect(agentReadinessService.isReady).not.toHaveBeenCalled();
   });
 
   it('should start nothing past FIX_RUNS_PER_DAY', async () => {

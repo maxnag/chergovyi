@@ -96,5 +96,6 @@ live in a temporary folder, the prompt of the sorting agent is guarded by a snap
 - Texts of a target's log are masked (`sanitize`) before they reach a prompt, a ticket or a message; text a model wrote
   is also made inert (`inertMarkdown`): no images, no HTML, no working links.
 - A new incident waits `GROUP_WINDOW_MS` before it is sorted; `state/PAUSE` stops every run of the agent and every new
-  deployment, while a start phase and a rollback under way go on. Limits of a
-  run belong to its task: `AGENT_*` for sorting, `FIX_*` for the plan and the fix.
+  deployment, while a start phase and a rollback under way go on. Before a run is taken from the limits
+  `AgentReadinessService` asks the runner whether it can work; while it cannot, the work waits and spends no attempt.
+  Limits of a run belong to its task: `AGENT_*` for sorting, `FIX_*` for the plan and the fix.

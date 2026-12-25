@@ -2,6 +2,7 @@ import { Injectable, Logger, type OnApplicationShutdown } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 
 import type { IEnv } from '../../../config/env.schema.js';
+import { AgentTaskEnum } from '../../agent/enums/agent-task.enum.js';
 import { FixPipeline } from '../../fix/services/fix.pipeline.js';
 import { FixStatusEnum } from '../../incidents/enums/fix-status.enum.js';
 import { VerdictEnum } from '../../incidents/enums/verdict.enum.js';
@@ -13,6 +14,7 @@ import { RunKindEnum } from '../../limits/enums/run-kind.enum.js';
 import { LimitsService } from '../../limits/services/limits.service.js';
 import type { ITarget } from '../../targets/schemas/target.schema.js';
 import { TargetsService } from '../../targets/services/targets.service.js';
+import { AgentReadinessService } from './agent-readiness.service.js';
 
 /**
  * An incident a fix may start for: a `code_bug` with a ticket whose fix never ran or is due again
@@ -28,8 +30,8 @@ interface IFixCandidate extends IIncident {
 
 /**
  * Starts fixes outside the pass of the watcher, one at a time: a fix runs for many minutes, and the watcher keeps
- * reading Loki and checking health meanwhile. A fix starts only for a target with `fix`, without the pause file,
- * within `FIX_RUNS_PER_DAY` and while the target has fewer than `FIX_MAX_OPEN` open fixes by the journal (committed,
+ * reading Loki and checking health meanwhile. A fix starts only for a target with `fix`, without the pause file, while
+ * the agent can run, within `FIX_RUNS_PER_DAY` and while the target has fewer than `FIX_MAX_OPEN` open fixes by the journal (committed,
  * or in an open pull request). When the watcher shuts down, the fix in progress is aborted and recorded as interrupted
  */
 @Injectable()
@@ -67,6 +69,7 @@ export class FixScheduler implements OnApplicationShutdown {
    * @param {IncidentsStore} incidentsStore
    * @param {LimitsService} limitsService
    * @param {TargetsService} targetsService
+   * @param {AgentReadinessService} agentReadinessService
    * @param {ConfigService<IEnv, true>} configService
    */
   constructor(
@@ -74,6 +77,7 @@ export class FixScheduler implements OnApplicationShutdown {
     private readonly incidentsStore: IncidentsStore,
     private readonly limitsService: LimitsService,
     private readonly targetsService: TargetsService,
+    private readonly agentReadinessService: AgentReadinessService,
     private readonly configService: ConfigService<IEnv, true>
   ) {}
 
@@ -141,6 +145,13 @@ export class FixScheduler implements OnApplicationShutdown {
         this.logger.debug({ message: 'FIX_MAX_OPEN reached', target: target.name });
         fullTargets.add(target.name);
         continue;
+      }
+
+      if (
+        !(await this.agentReadinessService.isReady(AgentTaskEnum.PLAN, target.name)) ||
+        !(await this.agentReadinessService.isReady(AgentTaskEnum.FIX, target.name))
+      ) {
+        return;
       }
 
       if (!(await this.limitsService.acquireRun(RunKindEnum.FIX, Date.now()))) {

@@ -89,8 +89,16 @@ describe('DiscoverService (unit)', () => {
   });
 
   it('should fail when the output holds no address', async () => {
-    vi.mocked(runCommand).mockResolvedValue({ code: 0, stdout: 'service is not running', stderr: '', timedOut: false });
+    vi.mocked(runCommand).mockResolvedValue({ code: 0, stdout: 'api: not running\n\n  web: not running\n', stderr: '', timedOut: false });
 
-    await expect(subjectUnderTest.resolve(COMMAND_ADDRESS, '/repo')).rejects.toThrow('printed no address matching');
+    await expect(subjectUnderTest.resolve(COMMAND_ADDRESS, '/repo')).rejects.toThrow(
+      /^`tool port` gave no address: api: not running \| web: not running$/
+    );
+  });
+
+  it('should say so when the command printed nothing', async () => {
+    vi.mocked(runCommand).mockResolvedValue({ code: 0, stdout: '\n', stderr: '', timedOut: false });
+
+    await expect(subjectUnderTest.resolve(COMMAND_ADDRESS, '/repo')).rejects.toThrow('`tool port` gave no address: it printed nothing');
   });
 });
