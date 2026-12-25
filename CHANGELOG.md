@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.8.1](https://github.com/maxnag/chergovyi/compare/v0.8.0...v0.8.1) (2026-12-25)
+
+
+### Bug Fixes
+
+* **watcher:** keep attempts while the agent cannot run and log health changes only ([#26](https://github.com/maxnag/chergovyi/issues/26)) ([cfbfc70](https://github.com/maxnag/chergovyi/commit/cfbfc704ac1434289ead2d25ef3539011c787bf1))
+
 ## [0.8.0](https://github.com/maxnag/chergovyi/compare/v0.7.1...v0.8.0) (2026-12-20)
 
 
