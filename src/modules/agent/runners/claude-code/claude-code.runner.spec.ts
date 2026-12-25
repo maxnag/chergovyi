@@ -1,4 +1,5 @@
 import { createMock } from '@golevelup/ts-vitest';
+import { Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Test, type TestingModule } from '@nestjs/testing';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -408,6 +409,16 @@ describe('ClaudeCodeRunner (unit)', () => {
     it('should find nothing wrong when claude runs and a way to sign in is set', async () => {
       expect(await subjectUnderTest.validate()).toEqual([]);
       expect(vi.mocked(runCommand).mock.calls[0]?.[0]).toMatchObject({ argv: ['claude', '--version'], timeoutMs: 1000 });
+    });
+
+    it('should log the way to sign in once, however often it is asked', async () => {
+      const log = vi.spyOn(Logger.prototype, 'log').mockImplementation(() => undefined);
+
+      await subjectUnderTest.validate();
+      await subjectUnderTest.validate();
+
+      expect(log.mock.calls.filter(([entry]) => (entry as { message: string }).message === 'Agent sign-in chosen')).toHaveLength(1);
+      log.mockRestore();
     });
 
     it('should report a missing way to sign in', async () => {

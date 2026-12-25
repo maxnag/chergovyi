@@ -55,7 +55,8 @@ version, or a full model id, which pins one. The journal keeps which runner and 
 each incident.
 
 On a Mac, `pnpm watch:start` runs it as a launchd service (always with `NODE_ENV=production`, logs in
-`~/Library/Logs/chergovyi/`); `pnpm watch:stop` stops it.
+`~/Library/Logs/chergovyi/`); `pnpm watch:stop` stops it. The service keeps the `PATH` of the terminal that started it:
+start it from one where `claude` runs, and start it anew when `claude` moves to another folder.
 
 ## What counts as down
 
@@ -221,6 +222,9 @@ keeps it from acting on one:
   `clean`, and no branch is moved or deleted.
 - At most `AGENT_RUNS_PER_HOUR` sorting runs an hour and `FIX_RUNS_PER_DAY` fixes a day, each run with its own turn,
   budget and time limit. `touch state/PAUSE` stops every run; errors are still recorded.
+- While the agent cannot start (no `claude` on `PATH`, no way to sign in), sorting and fixes wait and spend neither
+  attempts nor runs. After `HEALTH_FAILURES_TO_ALERT` failed checks in a row the watcher tells you, at most once per
+  `REPEAT_NOTICE_MS`, and tells again when the agent can run. At the start of the watcher the same problem stops it.
 
 ## License
 

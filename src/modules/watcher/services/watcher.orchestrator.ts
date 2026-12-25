@@ -2,6 +2,7 @@ import { Injectable, Logger, type OnApplicationBootstrap, type OnApplicationShut
 import { ConfigService } from '@nestjs/config';
 
 import type { IEnv } from '../../../config/env.schema.js';
+import { AgentTaskEnum } from '../../agent/enums/agent-task.enum.js';
 import type { ITicketedIncident } from '../../deploy/interfaces/ticketed-incident.interface.js';
 import { DeployTicketsService } from '../../deploy/services/deploy-tickets.service.js';
 import { DeployScheduler } from '../../deploy/services/deploy.scheduler.js';
@@ -28,6 +29,7 @@ import { ticketDescription, ticketSummary } from '../../tickets/helpers/ticket-t
 import { YouTrackClient } from '../../tickets/services/you-track.client.js';
 import type { ITriageResult } from '../../triage/interfaces/triage-result.interface.js';
 import { TriageAgent } from '../../triage/services/triage.agent.js';
+import { AgentReadinessService } from './agent-readiness.service.js';
 import { FixScheduler } from './fix.scheduler.js';
 import { PullRequestWatcher } from './pull-request.watcher.js';
 
@@ -80,6 +82,25 @@ const RECOVERY_TITLES: Readonly<Record<string, string>> = {
 };
 
 /**
+ * Failed health checks of a target in a row
+ */
+interface IHealthFailures {
+  /**
+   * How many
+   *
+   * @var {number}
+   */
+  readonly count: number;
+
+  /**
+   * Why the last one failed
+   *
+   * @var {string | undefined}
+   */
+  readonly problem: string | undefined;
+}
+
+/**
  * The loop of the watcher: every `POLL_INTERVAL_MS` it reads the new error lines of each target from Loki and checks
  * its health, records what it found in the journal, has new incidents sorted once their grouping window has passed,
  * comments repeats on their tickets, and asks for the next fix, the next poll of pull requests and the next step of
@@ -116,11 +137,11 @@ export class WatcherOrchestrator implements OnApplicationBootstrap, OnApplicatio
   private pass: Promise<void> | undefined;
 
   /**
-   * Failed health checks in a row, by target
+   * Failed health checks in a row, by target; a target that works has none
    *
-   * @var {Map<string, number>}
+   * @var {Map<string, IHealthFailures>}
    */
-  private readonly healthFailures = new Map<string, number>();
+  private readonly healthFailures = new Map<string, IHealthFailures>();
 
   /**
    * Failed checks in a row of each part, by target and part
@@ -159,6 +180,7 @@ export class WatcherOrchestrator implements OnApplicationBootstrap, OnApplicatio
    * @param {PartChecker} partChecker
    * @param {IncidentsStore} incidentsStore
    * @param {LimitsService} limitsService
+   * @param {AgentReadinessService} agentReadinessService
    * @param {TriageAgent} triageAgent
    * @param {YouTrackClient} youTrackClient
    * @param {TelegramNotifier} telegramNotifier
@@ -178,6 +200,7 @@ export class WatcherOrchestrator implements OnApplicationBootstrap, OnApplicatio
     private readonly partChecker: PartChecker,
     private readonly incidentsStore: IncidentsStore,
     private readonly limitsService: LimitsService,
+    private readonly agentReadinessService: AgentReadinessService,
     private readonly triageAgent: TriageAgent,
     private readonly youTrackClient: YouTrackClient,
     private readonly telegramNotifier: TelegramNotifier,
@@ -334,7 +357,7 @@ export class WatcherOrchestrator implements OnApplicationBootstrap, OnApplicatio
    */
   private async checkHealth(target: ITarget): Promise<void> {
     if (target.deploy && (await this.deployScheduler.isRestarting(target.name))) {
-      this.healthFailures.set(target.name, 0);
+      this.healthFailures.delete(target.name);
       this.forgetPartFailures(target);
 
       return;
@@ -346,16 +369,13 @@ export class WatcherOrchestrator implements OnApplicationBootstrap, OnApplicatio
     await this.checkParts(target, [...namedParts, ...ownParts]);
 
     if (result.ok || namedParts.some(part => !part.up)) {
-      this.healthFailures.set(target.name, 0);
+      this.noticeHealthy(target);
       await this.resolveProblem(target, IncidentKindEnum.TARGET_DOWN);
 
       return;
     }
 
-    const failures = (this.healthFailures.get(target.name) ?? 0) + 1;
-
-    this.healthFailures.set(target.name, failures);
-    this.logger.debug({ message: 'Health check failed', target: target.name, failures, problem: result.problem });
+    const failures = this.countHealthFailure(target, result.problem);
 
     if (failures >= this.configService.get('HEALTH_FAILURES_TO_ALERT', { infer: true })) {
       const tail = await tailLogFiles(target.logFiles, TAIL_LINES);
@@ -365,6 +385,47 @@ export class WatcherOrchestrator implements OnApplicationBootstrap, OnApplicatio
         IncidentKindEnum.TARGET_DOWN,
         tail ? `${result.problem}\n\n${tail}` : (result.problem ?? 'health check failed')
       );
+    }
+  }
+
+  /**
+   * Count a failed health check. The log tells changes only: the first failure, another problem, the moment the target
+   * counts as down
+   *
+   * @param {ITarget} target
+   * @param {string | undefined} problem
+   *
+   * @returns {number} Failures in a row
+   */
+  private countHealthFailure(target: ITarget, problem: string | undefined): number {
+    const last = this.healthFailures.get(target.name);
+    const failures = (last?.count ?? 0) + 1;
+
+    this.healthFailures.set(target.name, { count: failures, problem });
+
+    if (failures === this.configService.get('HEALTH_FAILURES_TO_ALERT', { infer: true })) {
+      this.logger.warn({ message: 'Target is down', target: target.name, failures, problem });
+    } else if (!last || last.problem !== problem) {
+      this.logger.debug({ message: 'Health check failed', target: target.name, failures, problem });
+    }
+
+    return failures;
+  }
+
+  /**
+   * Forget the failed health checks of a target that works; the log tells it when the target was down
+   *
+   * @param {ITarget} target
+   *
+   * @returns {void}
+   */
+  private noticeHealthy(target: ITarget): void {
+    const failures = this.healthFailures.get(target.name)?.count ?? 0;
+
+    this.healthFailures.delete(target.name);
+
+    if (failures >= this.configService.get('HEALTH_FAILURES_TO_ALERT', { infer: true })) {
+      this.logger.log({ message: 'Target is up again', target: target.name, failures });
     }
   }
 
@@ -552,7 +613,8 @@ export class WatcherOrchestrator implements OnApplicationBootstrap, OnApplicatio
   }
 
   /**
-   * Sort the incidents whose grouping window has passed, within the pause and the run limit
+   * Sort the incidents whose grouping window has passed, within the pause and the run limit. While the
+   * agent cannot run they wait, and no attempt is spent
    *
    * @returns {Promise<void>}
    */
@@ -564,7 +626,9 @@ export class WatcherOrchestrator implements OnApplicationBootstrap, OnApplicatio
       incident => !incident.verdict && Date.parse(incident.firstSeenAt) + windowMs <= nowMs && incident.triageAttempts < maxAttempts
     );
 
-    if (pending.length === 0) {
+    const [first] = pending;
+
+    if (!first) {
       return;
     }
 
@@ -578,6 +642,10 @@ export class WatcherOrchestrator implements OnApplicationBootstrap, OnApplicatio
     }
 
     this.pauseLogged = false;
+
+    if (!(await this.agentReadinessService.isReady(AgentTaskEnum.TRIAGE, first.targetName))) {
+      return;
+    }
 
     for (const incident of pending) {
       const target = this.targets.find(candidate => candidate.name === incident.targetName);

@@ -159,12 +159,19 @@ export class ClaudeCodeRunner implements IAgentRunner {
   private readonly logger = new Logger(ClaudeCodeRunner.name);
 
   /**
+   * Whether the way to sign in was already logged: `validate()` runs before every piece of work
+   *
+   * @var {boolean}
+   */
+  private signInLogged = false;
+
+  /**
    * @param {ConfigService<IEnv, true>} configService
    */
   constructor(private readonly configService: ConfigService<IEnv, true>) {}
 
   /**
-   * `claude` is installed and one way to sign in is set; logs the way chosen
+   * `claude` is installed and one way to sign in is set; logs the way chosen once
    *
    * @returns {Promise<string[]>}
    */
@@ -174,12 +181,13 @@ export class ClaudeCodeRunner implements IAgentRunner {
 
     if (signInMethods.length === 0) {
       problems.push('CLAUDE_CODE_OAUTH_TOKEN (from `claude setup-token`) or ANTHROPIC_API_KEY is not set');
-    } else {
+    } else if (!this.signInLogged) {
+      this.signInLogged = true;
       this.logger.log({ message: 'Agent sign-in chosen', runner: this.name, sign_in: signInMethods[0] });
-    }
 
-    if (signInMethods.length > 1) {
-      this.logger.warn({ message: 'Both ways to sign in are set: the agent uses the subscription, ANTHROPIC_API_KEY is not used' });
+      if (signInMethods.length > 1) {
+        this.logger.warn({ message: 'Both ways to sign in are set: the agent uses the subscription, ANTHROPIC_API_KEY is not used' });
+      }
     }
 
     try {

@@ -120,9 +120,14 @@ export class DiscoverService {
     const hostPort = new RegExp(address.pattern, 'm').exec(result.stdout)?.[1];
 
     if (!hostPort) {
-      const head = result.stdout.split('\n').slice(0, QUOTED_LINES).join(' | ');
+      const head = result.stdout
+        .split('\n')
+        .map(line => line.trim())
+        .filter(Boolean)
+        .slice(0, QUOTED_LINES)
+        .join(' | ');
 
-      throw new Error(`\`${command}\` printed no address matching ${address.pattern}: ${head}`);
+      throw new Error(`\`${command}\` gave no address: ${head || 'it printed nothing'}`);
     }
 
     return `${address.scheme}://${hostPort}`;

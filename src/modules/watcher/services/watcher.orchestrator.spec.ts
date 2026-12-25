@@ -1,10 +1,11 @@
-import { rm, writeFile } from 'node:fs/promises';
+import { access, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import { type DeepMocked, createMock } from '@golevelup/ts-vitest';
+import { Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Test, type TestingModule } from '@nestjs/testing';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { deployTargetFixture } from '../../../../test/fixtures/deploy-target.fixture.js';
 import { targetFixture } from '../../../../test/fixtures/target.fixture.js';
@@ -28,6 +29,7 @@ import type { ITarget } from '../../targets/schemas/target.schema.js';
 import { DiscoverService } from '../../targets/services/discover.service.js';
 import { YouTrackClient } from '../../tickets/services/you-track.client.js';
 import { TriageAgent } from '../../triage/services/triage.agent.js';
+import { AgentReadinessService } from './agent-readiness.service.js';
 import { FixScheduler } from './fix.scheduler.js';
 import { PullRequestWatcher } from './pull-request.watcher.js';
 import { WatcherOrchestrator } from './watcher.orchestrator.js';
@@ -60,6 +62,7 @@ describe('WatcherOrchestrator (unit)', () => {
   let lokiClient: DeepMocked<LokiClient>;
   let healthChecker: DeepMocked<HealthChecker>;
   let partChecker: DeepMocked<PartChecker>;
+  let agentReadinessService: DeepMocked<AgentReadinessService>;
   let triageAgent: DeepMocked<TriageAgent>;
   let youTrackClient: DeepMocked<YouTrackClient>;
   let telegramNotifier: DeepMocked<TelegramNotifier>;
@@ -112,6 +115,8 @@ describe('WatcherOrchestrator (unit)', () => {
     healthChecker.check.mockResolvedValue({ ok: true });
     partChecker = createMock<PartChecker>();
     partChecker.check.mockResolvedValue([]);
+    agentReadinessService = createMock<AgentReadinessService>();
+    agentReadinessService.isReady.mockResolvedValue(true);
     triageAgent = createMock<TriageAgent>();
     triageAgent.processIncident.mockResolvedValue(triageResultFixture());
     youTrackClient = createMock<YouTrackClient>();
@@ -159,6 +164,7 @@ describe('WatcherOrchestrator (unit)', () => {
         { provide: DeployScheduler, useValue: deployScheduler },
         { provide: DeployTicketsService, useValue: deployTicketsService },
         { provide: WorktreeService, useValue: worktreeService },
+        { provide: AgentReadinessService, useValue: agentReadinessService },
         { provide: ConfigService, useValue: configService }
       ]
     }).compile();
@@ -312,6 +318,31 @@ describe('WatcherOrchestrator (unit)', () => {
       expect(await incidentsStore.findAll()).toHaveLength(1);
     });
 
+    it('should spend no attempt and no run while the agent cannot run, and sort the incident once it can', async () => {
+      lokiClient.findAll.mockResolvedValueOnce([line('Order 1 failed')]);
+      agentReadinessService.isReady.mockResolvedValue(false);
+
+      await runPass();
+      await runPass();
+      await runPass();
+
+      expect(agentReadinessService.isReady).toHaveBeenCalledWith('triage', 'shop');
+      expect(triageAgent.processIncident).not.toHaveBeenCalled();
+      expect((await incidentsStore.findAll())[0]?.triageAttempts).toBe(0);
+      await expect(access(join(stateDir, 'agent-runs.json'))).rejects.toThrow('ENOENT');
+
+      agentReadinessService.isReady.mockResolvedValue(true);
+      await runPass();
+
+      expect((await incidentsStore.findAll())[0]).toMatchObject({ verdict: 'code_bug', triageAttempts: 1 });
+    });
+
+    it('should not ask about the agent when nothing waits for sorting', async () => {
+      await runPass();
+
+      expect(agentReadinessService.isReady).not.toHaveBeenCalled();
+    });
+
     it('should stop sorting at the run limit and tell the owner', async () => {
       await writeFile(join(stateDir, 'agent-runs.json'), JSON.stringify({ startedAtMs: Array.from({ length: 6 }, () => Date.now()) }));
       lokiClient.findAll.mockResolvedValue([line('Order 1 failed')]);
@@ -382,6 +413,55 @@ describe('WatcherOrchestrator (unit)', () => {
       expect((await incidentsStore.findAll())[0]).toMatchObject({ kind: 'target_down' });
       expect(messages()[0]).toBe('The target is down: /health answered 503');
       expect(triageAgent.processIncident).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('the log of health checks', () => {
+    let logged: unknown[][];
+
+    beforeEach(() => {
+      logged = [];
+
+      for (const level of ['debug', 'warn', 'log'] as const) {
+        vi.spyOn(Logger.prototype, level).mockImplementation((entry: { message: string; failures?: number; problem?: string }) => {
+          if (/^(?:Health|Target)/.test(entry.message)) {
+            logged.push([level, entry.message, entry.failures, entry.problem]);
+          }
+        });
+      }
+    });
+
+    afterEach(() => {
+      vi.restoreAllMocks();
+    });
+
+    it('should tell changes only: the first failure, the target down, another problem, the target up', async () => {
+      healthChecker.check
+        .mockResolvedValueOnce({ ok: false, problem: 'refused' })
+        .mockResolvedValueOnce({ ok: false, problem: 'refused' })
+        .mockResolvedValueOnce({ ok: false, problem: 'refused' })
+        .mockResolvedValueOnce({ ok: false, problem: 'not running' })
+        .mockResolvedValueOnce({ ok: false, problem: 'not running' });
+
+      for (let pass = 0; pass < 7; pass += 1) {
+        await runPass();
+      }
+
+      expect(logged).toEqual([
+        ['debug', 'Health check failed', 1, 'refused'],
+        ['warn', 'Target is down', 2, 'refused'],
+        ['debug', 'Health check failed', 4, 'not running'],
+        ['log', 'Target is up again', 5, undefined]
+      ]);
+    });
+
+    it('should not call a target up again that was never down', async () => {
+      healthChecker.check.mockResolvedValueOnce({ ok: false, problem: 'refused' });
+
+      await runPass();
+      await runPass();
+
+      expect(logged).toEqual([['debug', 'Health check failed', 1, 'refused']]);
     });
   });
 
